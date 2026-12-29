@@ -34,13 +34,14 @@ static void on_message(struct rpc_message *m, struct rpc_received *received, uin
 
     pthread_mutex_lock(&lock);
     for (struct modem_question *q = questions; q; q = q->next) {
-        if (q->answer != m->id || q->done ||
+        if ((q->answer != m->id && (!q->other_answer || q->other_answer != m->id)) || q->done ||
             (q->notification ? q->client.sim != message->client.sim :
                                q->client.transaction != m->transaction))
             continue;
         uint32_t size;
         void *data = NULL;
         CAPI2_GetPayloadInfo(message, m->id, &data, &size);
+        q->answer = m->id;
         q->received = received;
         q->result = message->result;
         q->data = data;

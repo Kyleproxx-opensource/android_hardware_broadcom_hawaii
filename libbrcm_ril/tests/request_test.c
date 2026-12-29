@@ -1,0 +1,268 @@
+/*
+ * Copyright (C) 2026 The LineageOS Project
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * For development only: requests that Android does not make by itself. Run it
+ * after rild has started the modem, and stop rild before. It sends nothing to
+ * the network. The message that it writes to the SIM card is deleted again.
+ */
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "../modem.h"
+#include "../ril.h"
+
+const RIL_RadioFunctions *open_RIL_Init(const struct RIL_Env *e, int argc, char **argv);
+
+static const RIL_RadioFunctions *functions;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static bool done;
+static RIL_Errno error;
+static uint8_t result[4096];
+static size_t result_size;
+static char result_text[2048];
+static int failures;
+
+static void on_complete(RIL_Token t, RIL_Errno e, void *data, size_t size)
+{
+    pthread_mutex_lock(&lock);
+    memset(result, 0, sizeof(result));
+    result_text[0] = 0;
+    error = e;
+    result_size = size;
+    if (data)
+        memcpy(result, data, size < sizeof(result) - 1 ? size : sizeof(result) - 1);
+    if (data && *(int *)t == RIL_REQUEST_SIM_IO)
+        snprintf(result_text, sizeof(result_text), "%s",
+                 ((RIL_SIM_IO_Response *)data)->simResponse);
+    if (data && *(int *)t == RIL_REQUEST_GSM_GET_BROADCAST_SMS_CONFIG) {
+        RIL_GSM_BroadcastSmsConfigInfo **infos = data;
+        for (size_t i = 0; i < size / sizeof(infos[0]); i++)
+            sprintf(result_text + strlen(result_text), " %d-%d", infos[i]->fromServiceId,
+                    infos[i]->toServiceId);
+    }
+    done = true;
+    pthread_cond_signal(&changed);
+    pthread_mutex_unlock(&lock);
+}
+
+static int event;
+static uint8_t event_data[512];
+static size_t event_size;
+
+static void on_event(int number, const void *data, size_t size, RIL_SOCKET_ID sim)
+{
+    printf("  event %d, %zu bytes\n", number, size);
+    event = number;
+    event_size = size;
+    memset(event_data, 0, sizeof(event_data));
+    memcpy(event_data, data, data && size < sizeof(event_data) ? size : 0);
+}
+
+static void on_timed(RIL_TimedCallback callback, void *param, const struct timeval *time)
+{
+}
+
+static bool ask(int number, const void *data, size_t size)
+{
+    struct timespec end;
+    clock_gettime(CLOCK_REALTIME, &end);
+    end.tv_sec += 90;
+    done = false;
+    error = RIL_E_GENERIC_FAILURE;
+    functions->onRequest(number, (void *)data, size, &number, RIL_SOCKET_1);
+    pthread_mutex_lock(&lock);
+    int failed = 0;
+    while (!done && !failed)
+        failed = pthread_cond_timedwait(&changed, &lock, &end);
+    pthread_mutex_unlock(&lock);
+    if (!done) {
+        printf("request %d: no answer\n", number);
+        exit(1);
+    }
+    return !error;
+}
+
+static void check(const char *what, bool ok)
+{
+    printf("%s: %s (error %d)\n", what, ok ? "ok" : "FAILED", error);
+    failures += !ok;
+}
+
+/* A record of the list of messages; the first byte is 0 if it is free */
+static bool read_message(int record)
+{
+    RIL_SIM_IO_v6 io = {
+        .command = 0xb2, .fileid = 0x6f3c, .path = "3F007F10", .p1 = record, .p2 = 4, .p3 = 176,
+    };
+    return ask(RIL_REQUEST_SIM_IO, &io, sizeof(io));
+}
+
+static void test_messages(void)
+{
+    /* "Hello" from +15551001 */
+    static char pdu[] = "04089151550110000062212150000000" "05C8329BFD06";
+    RIL_SMS_WriteArgs args = { .status = 1, .pdu = pdu };
+
+    check("write a message", ask(RIL_REQUEST_WRITE_SMS_TO_SIM, &args, sizeof(args)));
+    int record = *(int *)result;
+    if (error || record < 1)
+        return;
+    printf("  record %d\n", record);
+    check("read it", read_message(record) && !strncmp(result_text, "01", 2) &&
+                     !strncmp(result_text + 2, "00", 2) &&
+                     !strncmp(result_text + 4, pdu, strlen(pdu)));
+    if (strncmp(result_text + 4, pdu, strlen(pdu))) {
+        printf("  this is not the test message, it stays\n");
+        return;
+    }
+    check("delete it", ask(RIL_REQUEST_DELETE_SMS_ON_SIM, &record, sizeof(record)));
+    check("it is gone", read_message(record) && !strncmp(result_text, "00", 2));
+
+    int bad = 0;
+    check("refuse record 0", !ask(RIL_REQUEST_DELETE_SMS_ON_SIM, &bad, sizeof(bad)));
+    args.pdu = (char *)"04xx";
+    check("refuse a bad message", !ask(RIL_REQUEST_WRITE_SMS_TO_SIM, &args, sizeof(args)));
+}
+
+static void test_center(void)
+{
+    char center[64];
+    bool ok = ask(RIL_REQUEST_GET_SMSC_ADDRESS, NULL, 0) && result[0] == '"';
+    check("get the service center", ok);
+    if (!ok)
+        return;
+    snprintf(center, sizeof(center), "%s", (char *)result);
+    printf("  %zu characters, with +: %d\n", strlen(center), center[1] == '+');
+    if (strlen(center) < 8)
+        return;
+    check("set the same", ask(RIL_REQUEST_SET_SMSC_ADDRESS, center, sizeof(char *)));
+    check("it is still the same", ask(RIL_REQUEST_GET_SMSC_ADDRESS, NULL, 0) &&
+                                  !strcmp(center, (char *)result));
+    check("refuse a bad one", !ask(RIL_REQUEST_SET_SMSC_ADDRESS, "+61abc", sizeof(char *)));
+}
+
+static bool set_types(int from, int to, bool selected)
+{
+    RIL_GSM_BroadcastSmsConfigInfo info = { from, to, 0, 0xff, selected }, *list[] = { &info };
+    return ask(RIL_REQUEST_GSM_SET_BROADCAST_SMS_CONFIG, list, sizeof(list));
+}
+
+static bool activate(int off)
+{
+    return ask(RIL_REQUEST_GSM_SMS_BROADCAST_ACTIVATION, &off, sizeof(off));
+}
+
+/* What the modem itself says */
+static char modem_types[512];
+static void read_modem_types(void)
+{
+    struct modem_question q;
+    const SmsApi_GetCBMI_Rsp *ids;
+    if (MODEM_ASK(&q, 0, 0x42c5, SmsApi_GetCBMI) && (ids = q.data)) {
+        modem_types[0] = 0;
+        const MS_T_MN_CB_MSG_ID_RANGE *range =
+            ids->sms_CB_MSG_IDS.sms_CB_MSG_ID_RANGE_LIST.ms_T_MN_CB_MSG_ID_RANGE;
+        for (int i = 0; i < ids->sms_CB_MSG_IDS.num_of_msgid && i < 29; i++)
+            sprintf(modem_types + strlen(modem_types), " %d-%d", range[i].start_pos,
+                    range[i].stop_pos);
+        printf("  modem:%s\n", modem_types);
+    } else {
+        strcpy(modem_types, "?");
+    }
+    modem_end(&q);
+}
+
+static bool has_types(const char *expected)
+{
+    return ask(RIL_REQUEST_GSM_GET_BROADCAST_SMS_CONFIG, NULL, 0) &&
+           !strcmp(result_text, expected);
+}
+
+static void test_cell_messages(void)
+{
+    char old[sizeof(modem_types)];
+    read_modem_types();
+    strcpy(old, modem_types);
+
+    check("want a few", set_types(4352, 4353, true) && set_types(919, 919, true) && activate(0));
+    read_modem_types();
+    check("the modem has them", strstr(modem_types, "919-919") &&
+                                strstr(modem_types, "4352-435") && !strstr(modem_types, "50-50"));
+    check("all alerts", set_types(4352, 6399, true));
+    check("without a part", set_types(4400, 4500, false));
+    check("the list", has_types(" 919-919 4352-4399 4501-6399"));
+    check("none", set_types(0, 0xffff, false) && has_types(""));
+
+    bool ok = true;
+    int from, to, length;
+    for (const char *s = old; sscanf(s, " %d-%d%n", &from, &to, &length) == 2; s += length)
+        ok = ok && set_types(from, to, true);
+    read_modem_types();
+    check("the old ones again", ok && strlen(old) == strlen(modem_types));
+    check("stop", activate(1));
+}
+
+/* As if they came from the modem */
+static void test_received(void)
+{
+    static const uint8_t full[] = { /* "Test", then "carriage return" to the end */
+        0xd4, 0xf2, 0x9c, 0xde, 0x68, 0x34, 0x1a, 0x8d,
+    };
+    SmsSimMsg message = { .smsMti = 0, .pduSize = 4, .textData = { 0x00, 0x04, 0xab, 0x0c } };
+    SmsStoredSmsCb cell = {
+        .Serial = 0x4012, .MsgId = 0x1112, .Dcs = 0x0f, .NbPages = 3, .NoPage = 2, .NoOctets = 4,
+        .values = { 0xd4, 0xf2, 0x9c, 0x0e },
+    };
+    SmsIncMsgStoredResult stored = { .rec_no = 4 };
+
+    on_modem_notification(0, 0x400, &message);
+    check("message", event == RIL_UNSOL_RESPONSE_NEW_SMS && !strcmp((char *)event_data, "0004AB0C"));
+    on_modem_notification(0, 0x404, &message);
+    check("report", event == RIL_UNSOL_RESPONSE_NEW_SMS_STATUS_REPORT &&
+                    !strcmp((char *)event_data, "000004AB0C"));
+    on_modem_notification(0, 0x401, &stored);
+    check("on the SIM", event == RIL_UNSOL_RESPONSE_NEW_SMS_ON_SIM && *(int *)event_data == 5);
+    on_modem_notification(0, 0x402, &cell);
+    check("alert", event == RIL_UNSOL_RESPONSE_NEW_BROADCAST_SMS && event_size == 88 &&
+                   !memcmp(event_data, "\x40\x12\x11\x12\x0f\x23", 6) &&
+                   !memcmp(event_data + 6, full, sizeof(full)));
+    cell.Dcs = 0x48; /* 16 bit characters stay as they are */
+    on_modem_notification(0, 0x402, &cell);
+    check("other alert", event_data[6 + 3] == 0x0e && !event_data[6 + 4]);
+    event = 0;
+    on_modem_notification(0, 0x400, NULL);
+    check("nothing without content", !event);
+}
+
+static void test_memory(void)
+{
+    int available = 1;
+    check("there is memory", ask(RIL_REQUEST_REPORT_SMS_MEMORY_STATUS, &available,
+                                 sizeof(available)));
+}
+
+int main(void)
+{
+    static const struct RIL_Env env = {
+        .OnRequestComplete = on_complete, .OnUnsolicitedResponse = on_event,
+        .RequestTimedCallback = on_timed,
+    };
+    functions = open_RIL_Init(&env, 0, NULL);
+    if (!functions) {
+        printf("cannot start, is rild stopped?\n");
+        return 1;
+    }
+    check("SIM status", ask(RIL_REQUEST_GET_SIM_STATUS, NULL, 0));
+    test_messages();
+    test_center();
+    test_memory();
+    test_received();
+    test_cell_messages();
+    printf("%d failures\n", failures);
+    return failures != 0;
+}

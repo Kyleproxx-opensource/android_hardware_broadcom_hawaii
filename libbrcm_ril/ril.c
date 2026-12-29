@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The library that rild loads. Requests wait for the modem, so they run in
- * threads: those of one SIM in the order in which they come.
+ * threads: those of one queue in the order in which they come.
  */
 #define LOG_TAG "RIL"
 
@@ -26,40 +26,57 @@ struct job {
     uint64_t data[]; /* that of the request */
 };
 
+/* What waits long for the network has its own queue */
+enum queue_type { MAIN, SEND_SMS, QUEUE_COUNT };
+
 static struct queue {
     pthread_mutex_t lock;
     pthread_cond_t added;
     struct job *first, *last;
-} queues[SIM_COUNT_MAX];
+} queues[SIM_COUNT_MAX][QUEUE_COUNT];
 
 /* What comes with a request */
-enum content { NOTHING, NUMBERS, STRINGS, SIM_IO };
+enum content { NOTHING, NUMBERS, STRING, STRINGS, SIM_IO, SMS_WRITE, CELL_MESSAGES };
 
 static const struct handler {
     int number;
     request_handler handler;
     enum content content;
+    enum queue_type queue;
 } handlers[] = {
-    { RIL_REQUEST_GET_SIM_STATUS, get_sim_status, NOTHING },
-    { RIL_REQUEST_ENTER_SIM_PIN, enter_pin, STRINGS },
-    { RIL_REQUEST_ENTER_SIM_PUK, enter_puk, STRINGS },
-    { RIL_REQUEST_ENTER_SIM_PIN2, enter_pin, STRINGS },
-    { RIL_REQUEST_ENTER_SIM_PUK2, enter_puk, STRINGS },
-    { RIL_REQUEST_CHANGE_SIM_PIN, change_pin, STRINGS },
-    { RIL_REQUEST_CHANGE_SIM_PIN2, change_pin, STRINGS },
-    { RIL_REQUEST_GET_IMSI, get_imsi, NOTHING },
-    { RIL_REQUEST_SIGNAL_STRENGTH, get_signal_strength, NOTHING },
-    { RIL_REQUEST_VOICE_REGISTRATION_STATE, get_registration, NOTHING },
-    { RIL_REQUEST_DATA_REGISTRATION_STATE, get_registration, NOTHING },
-    { RIL_REQUEST_OPERATOR, get_operator, NOTHING },
-    { RIL_REQUEST_RADIO_POWER, set_radio_power, NUMBERS },
-    { RIL_REQUEST_SIM_IO, sim_io, SIM_IO },
-    { RIL_REQUEST_GET_IMEI, get_imei, NOTHING },
-    { RIL_REQUEST_GET_IMEISV, get_imeisv, NOTHING },
-    { RIL_REQUEST_QUERY_FACILITY_LOCK, get_lock, STRINGS },
-    { RIL_REQUEST_SET_FACILITY_LOCK, set_lock, STRINGS },
-    { RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE, get_selection_mode, NOTHING },
-    { RIL_REQUEST_BASEBAND_VERSION, get_baseband_version, NOTHING },
+    { RIL_REQUEST_GET_SIM_STATUS, get_sim_status, NOTHING, MAIN },
+    { RIL_REQUEST_ENTER_SIM_PIN, enter_pin, STRINGS, MAIN },
+    { RIL_REQUEST_ENTER_SIM_PUK, enter_puk, STRINGS, MAIN },
+    { RIL_REQUEST_ENTER_SIM_PIN2, enter_pin, STRINGS, MAIN },
+    { RIL_REQUEST_ENTER_SIM_PUK2, enter_puk, STRINGS, MAIN },
+    { RIL_REQUEST_CHANGE_SIM_PIN, change_pin, STRINGS, MAIN },
+    { RIL_REQUEST_CHANGE_SIM_PIN2, change_pin, STRINGS, MAIN },
+    { RIL_REQUEST_GET_IMSI, get_imsi, NOTHING, MAIN },
+    { RIL_REQUEST_SIGNAL_STRENGTH, get_signal_strength, NOTHING, MAIN },
+    { RIL_REQUEST_VOICE_REGISTRATION_STATE, get_registration, NOTHING, MAIN },
+    { RIL_REQUEST_DATA_REGISTRATION_STATE, get_registration, NOTHING, MAIN },
+    { RIL_REQUEST_OPERATOR, get_operator, NOTHING, MAIN },
+    { RIL_REQUEST_SEND_SMS, send_sms, STRINGS, SEND_SMS },
+    { RIL_REQUEST_SEND_SMS_EXPECT_MORE, send_sms, STRINGS, SEND_SMS },
+    { RIL_REQUEST_RADIO_POWER, set_radio_power, NUMBERS, MAIN },
+    { RIL_REQUEST_SIM_IO, sim_io, SIM_IO, MAIN },
+    { RIL_REQUEST_SMS_ACKNOWLEDGE, acknowledge_sms, NUMBERS, MAIN },
+    { RIL_REQUEST_GET_IMEI, get_imei, NOTHING, MAIN },
+    { RIL_REQUEST_GET_IMEISV, get_imeisv, NOTHING, MAIN },
+    { RIL_REQUEST_QUERY_FACILITY_LOCK, get_lock, STRINGS, MAIN },
+    { RIL_REQUEST_SET_FACILITY_LOCK, set_lock, STRINGS, MAIN },
+    { RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE, get_selection_mode, NOTHING, MAIN },
+    { RIL_REQUEST_BASEBAND_VERSION, get_baseband_version, NOTHING, MAIN },
+    { RIL_REQUEST_WRITE_SMS_TO_SIM, write_sms_to_sim, SMS_WRITE, MAIN },
+    { RIL_REQUEST_DELETE_SMS_ON_SIM, delete_sms_on_sim, NUMBERS, MAIN },
+    { RIL_REQUEST_GSM_GET_BROADCAST_SMS_CONFIG, get_cell_message_types, NOTHING, MAIN },
+    { RIL_REQUEST_GSM_SET_BROADCAST_SMS_CONFIG, set_cell_message_types, CELL_MESSAGES, MAIN },
+    { RIL_REQUEST_GSM_SMS_BROADCAST_ACTIVATION, activate_cell_messages, NUMBERS, MAIN },
+    { RIL_REQUEST_GET_SMSC_ADDRESS, get_smsc, NOTHING, MAIN },
+    { RIL_REQUEST_SET_SMSC_ADDRESS, set_smsc, STRING, MAIN },
+    { RIL_REQUEST_REPORT_SMS_MEMORY_STATUS, report_sms_memory, NUMBERS, MAIN },
+    { RIL_REQUEST_ACKNOWLEDGE_INCOMING_GSM_SMS_WITH_PDU, acknowledge_sms_with_pdu, STRINGS,
+      MAIN },
 };
 
 void answer(const struct request *request, RIL_Errno error, const void *data, size_t size)
@@ -96,6 +113,22 @@ void on_modem_notification(int sim, int id, const void *content)
         break;
     case 0x208:
         on_time(sim, content);
+        break;
+    case 0x400:
+        on_sms(sim, content);
+        break;
+    case 0x401:
+    case 0x403:
+        on_sms_stored(sim, content);
+        break;
+    case 0x402:
+        on_cell_message(sim, content);
+        break;
+    case 0x404:
+        on_sms_report(sim, content);
+        break;
+    case 0x430:
+        on_sms_ready(sim);
         break;
     case 0xc80:
         on_sim_detected(sim, content);
@@ -148,27 +181,66 @@ static size_t string_size(const char *text)
     return text ? strlen(text) + 1 : 0;
 }
 
+static struct job *make_plain_job(const struct request *request, size_t strings_size)
+{
+    struct job *job = calloc(1, sizeof(*job) + request->size + strings_size);
+    if (!job)
+        return NULL;
+    memcpy(job->data, request->data, request->size);
+    job->request = *request;
+    job->request.data = job->data;
+    return job;
+}
+
+/* From a list of pointers to a list */
+static struct job *make_cell_messages_job(const struct request *request)
+{
+    const RIL_GSM_BroadcastSmsConfigInfo *const *infos = request->data;
+    size_t count = request->size / sizeof(infos[0]);
+    struct request r = *request;
+
+    r.size = 0;
+    struct job *job = make_plain_job(&r, count * sizeof(*infos[0]));
+    if (!job)
+        return NULL;
+    for (size_t i = 0; i < count; i++)
+        memcpy((RIL_GSM_BroadcastSmsConfigInfo *)job->data + i, infos[i], sizeof(*infos[i]));
+    job->request.size = count * sizeof(*infos[0]);
+    return job;
+}
+
 /* With a copy of the data, which is only valid until on_request() returns */
 static struct job *make_job(const struct request *request, enum content content)
 {
     const RIL_SIM_IO_v6 *io = request->data;
+    const RIL_SMS_WriteArgs *sms = request->data;
     char *const *strings = request->data;
     size_t string_count = content == STRINGS ? request->size / sizeof(char *) : 0;
-    size_t size = content == NOTHING ? 0 : request->size, strings_size = 0;
+    size_t strings_size = 0;
+    struct request r = *request;
 
-    if ((content == SIM_IO && size < sizeof(*io)) || (content == NUMBERS && size < sizeof(int)))
+    if (content == NOTHING)
+        r.size = 0;
+    if (content == STRING) /* its size here is that of a pointer */
+        r.size = string_size(request->data);
+    if ((content == SIM_IO && r.size < sizeof(*io)) ||
+        (content == SMS_WRITE && r.size < sizeof(*sms)) ||
+        (content == NUMBERS && r.size < sizeof(int)) || (content == STRING && !r.size))
         return NULL;
+    if (content == CELL_MESSAGES)
+        return make_cell_messages_job(request);
     for (size_t i = 0; i < string_count; i++)
         strings_size += string_size(strings[i]);
     if (content == SIM_IO)
         strings_size = string_size(io->path) + string_size(io->data) + string_size(io->pin2) +
                        string_size(io->aidPtr);
+    if (content == SMS_WRITE)
+        strings_size = string_size(sms->pdu) + string_size(sms->smsc);
 
-    struct job *job = calloc(1, sizeof(*job) + size + strings_size);
+    struct job *job = make_plain_job(&r, strings_size);
     if (!job)
         return NULL;
-    char *end = (char *)job->data + size;
-    memcpy(job->data, request->data, size);
+    char *end = (char *)job->data + r.size;
     for (size_t i = 0; i < string_count; i++)
         ((char **)job->data)[i] = copy_string(&end, strings[i]);
     if (content == SIM_IO) {
@@ -178,10 +250,34 @@ static struct job *make_job(const struct request *request, enum content content)
         copy->pin2 = copy_string(&end, io->pin2);
         copy->aidPtr = copy_string(&end, io->aidPtr);
     }
-    job->request = *request;
-    job->request.data = job->data;
-    job->request.size = size;
+    if (content == SMS_WRITE) {
+        RIL_SMS_WriteArgs *copy = (RIL_SMS_WriteArgs *)job->data;
+        copy->pdu = copy_string(&end, sms->pdu);
+        copy->smsc = copy_string(&end, sms->smsc);
+    }
     return job;
+}
+
+static void add_job(struct queue *q, struct job *job)
+{
+    pthread_mutex_lock(&q->lock);
+    if (q->first)
+        q->last->next = job;
+    else
+        q->first = job;
+    q->last = job;
+    pthread_cond_signal(&q->added);
+    pthread_mutex_unlock(&q->lock);
+}
+
+void run_later(int sim, request_handler handler, const void *data, size_t size)
+{
+    struct request request = { .number = -1, .data = data, .size = size, .sim = sim };
+    struct job *job = make_plain_job(&request, 0);
+    if (!job)
+        return;
+    job->handler = handler;
+    add_job(&queues[sim][MAIN], job);
 }
 
 static void on_request(int number, void *data, size_t size, RIL_Token token, RIL_SOCKET_ID socket)
@@ -202,16 +298,7 @@ static void on_request(int number, void *data, size_t size, RIL_Token token, RIL
         return;
     }
     job->handler = handler->handler;
-
-    struct queue *q = &queues[socket];
-    pthread_mutex_lock(&q->lock);
-    if (q->first)
-        q->last->next = job;
-    else
-        q->first = job;
-    q->last = job;
-    pthread_cond_signal(&q->added);
-    pthread_mutex_unlock(&q->lock);
+    add_job(&queues[socket][handler->queue], job);
 }
 
 static RIL_RadioState on_state_request(RIL_SOCKET_ID socket)
@@ -245,9 +332,9 @@ static void *start(void *arg)
 {
     if (RIL_START)
         start_radio();
-    for (int i = 0; i < SIM_COUNT_MAX; i++) {
+    for (int i = 0; i < SIM_COUNT_MAX * QUEUE_COUNT; i++) {
         pthread_t thread;
-        if (pthread_create(&thread, NULL, run_requests, &queues[i]))
+        if (pthread_create(&thread, NULL, run_requests, &queues[0][0] + i))
             abort(); /* init starts rild again */
         pthread_detach(thread);
     }
@@ -264,9 +351,10 @@ const RIL_RadioFunctions *RIL_INIT(const struct RIL_Env *e, int argc, char **arg
     pthread_t thread;
 
     env = e;
-    for (int i = 0; i < SIM_COUNT_MAX; i++) {
-        pthread_mutex_init(&queues[i].lock, NULL);
-        pthread_cond_init(&queues[i].added, NULL);
+    for (int i = 0; i < SIM_COUNT_MAX * QUEUE_COUNT; i++) {
+        struct queue *q = &queues[0][0] + i;
+        pthread_mutex_init(&q->lock, NULL);
+        pthread_cond_init(&q->added, NULL);
     }
     if (!modem_init()) {
         ALOGE("no connection to the modem");

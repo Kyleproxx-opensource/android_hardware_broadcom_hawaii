@@ -117,6 +117,17 @@ static bool can_repeat(int number, int command)
     case RIL_REQUEST_CHANGE_SIM_PIN:
     case RIL_REQUEST_CHANGE_SIM_PIN2:
     case RIL_REQUEST_SET_FACILITY_LOCK:
+    case RIL_REQUEST_SEND_SMS:
+    case RIL_REQUEST_SEND_SMS_EXPECT_MORE:
+    case RIL_REQUEST_SMS_ACKNOWLEDGE:
+    case RIL_REQUEST_ACKNOWLEDGE_INCOMING_GSM_SMS_WITH_PDU:
+    case RIL_REQUEST_WRITE_SMS_TO_SIM:
+    case RIL_REQUEST_DELETE_SMS_ON_SIM:
+    case RIL_REQUEST_GSM_GET_BROADCAST_SMS_CONFIG: /* the vendor's format is another */
+    case RIL_REQUEST_GSM_SET_BROADCAST_SMS_CONFIG:
+    case RIL_REQUEST_GSM_SMS_BROADCAST_ACTIVATION:
+    case RIL_REQUEST_SET_SMSC_ADDRESS:
+    case RIL_REQUEST_REPORT_SMS_MEMORY_STATUS:
         return false;
     }
     return true;
@@ -168,8 +179,9 @@ static void free_request(struct pair *p)
 
 static bool is_private(int number, int command)
 {
-    return (number == RIL_REQUEST_SIM_IO && command != 0xc0) || number == RIL_REQUEST_GET_IMSI || number == RIL_REQUEST_GET_IMEI ||
-           number == RIL_REQUEST_GET_IMEISV;
+    return (number == RIL_REQUEST_SIM_IO && command != 0xc0) ||
+           number == RIL_REQUEST_GET_IMSI || number == RIL_REQUEST_GET_IMEI ||
+           number == RIL_REQUEST_GET_IMEISV || number == RIL_REQUEST_GET_SMSC_ADDRESS;
 }
 
 /* The vendor's library gets the notifications; tell this one what it knows */

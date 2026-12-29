@@ -50,8 +50,27 @@ REQUEST(SimApi_SendVerifyChvReq, int32_t chv, const CHVString *pin);
 REQUEST(SimApi_SubmitRestrictedAccessReq, uint8_t socket_id, int32_t command, int32_t file,
         int32_t directory, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t path_length,
         const uint16_t *path, const uint8_t *data);
+REQUEST(SmsApi_AddCellBroadcastChnlReq, const uint8_t *channels, uint8_t size);
+REQUEST(SmsApi_DeleteSmsMsgByIndexReq, int32_t storage, uint16_t record);
+REQUEST(SmsApi_GetCBMI);
+REQUEST(SmsApi_GetSMSStorageStatus, int32_t storage);
+REQUEST(SmsApi_GetSMSrvCenterNumber, uint8_t record);
+REQUEST(SmsApi_ReadSmsMsgReq, int32_t storage, uint16_t record);
+REQUEST(SmsApi_RemoveCellBroadcastChnlReq, const char *channel);
+REQUEST(SmsApi_SendAckToNetwork, int32_t type, int32_t ack);
+REQUEST(SmsApi_SendMemAvailInd);
+REQUEST(SmsApi_SendSMSPduReq, uint8_t length, const uint8_t *pdu, const Sms_411Addr *center);
+REQUEST(SmsApi_SendSMSSrvCenterNumberUpdateReq, const SmsAddress *address, uint8_t record);
 REQUEST(SmsApi_SetSmsReadStatusChangeMode, uint8_t mode);
 REQUEST(SmsApi_SetVMIndOnOff, uint8_t on);
+REQUEST(SmsApi_StartCellBroadcastForCMASReq, const MS_MN_CB_MSG_IDS *ids,
+        const MS_MN_CB_LANGUAGES *languages);
+REQUEST(SmsApi_StartMultiSmsTransferReq);
+REQUEST(SmsApi_StartReceivingCellBroadcastReq);
+REQUEST(SmsApi_StopMultiSmsTransferReq);
+REQUEST(SmsApi_StopReceivingCellBroadcastReq);
+REQUEST(SmsApi_WriteSMSPduToSIMSlotReq, uint8_t length, const uint8_t *pdu, int32_t status,
+        uint16_t slot);
 #undef REQUEST
 void CAPI2_SYSPARM_GetSWVersion(uint32_t transaction, uint8_t client_id);
 void CAPI2_SYS_SetFilteredEventMask(uint32_t transaction, uint8_t client_id,
@@ -63,7 +82,8 @@ void CAPI2_SYS_SetFilteredEventMask(uint32_t transaction, uint8_t client_id,
  */
 struct modem_question {
     struct capi2_client client;
-    int answer; /* the message to wait for */
+    int answer; /* the message to wait for; then the one that came */
+    int other_answer; /* another possible one, or 0 */
     int timeout; /* seconds */
     bool notification; /* the answer comes with any transaction number */
     bool done;

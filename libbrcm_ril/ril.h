@@ -7,6 +7,7 @@
 #define HAWAII_RIL_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <telephony/ril.h>
 
 struct request {
@@ -24,6 +25,14 @@ void answer_text(const struct request *request, const char *text);
 void send_event(int number, const void *data, size_t size, int sim);
 
 typedef void (*request_handler)(const struct request *request);
+
+/* Calls the handler with a copy of the data, after the requests that are waiting.
+ * The request has no number and wants no answer. */
+void run_later(int sim, request_handler handler, const void *data, size_t size);
+
+/* hex.c */
+int read_hex(const char *text, uint8_t *data, int size); /* -1: not good, or too long */
+void write_hex(char *text, const uint8_t *data, int size);
 
 /* device.c */
 void get_baseband_version(const struct request *request);
@@ -65,5 +74,23 @@ extern int isim_sockets[]; /* of each SIM, -1: none */
 
 /* sim_files.c */
 void sim_io(const struct request *request);
+
+/* sms.c */
+void send_sms(const struct request *request);
+void acknowledge_sms(const struct request *request);
+void acknowledge_sms_with_pdu(const struct request *request);
+void report_sms_memory(const struct request *request);
+void write_sms_to_sim(const struct request *request);
+void delete_sms_on_sim(const struct request *request);
+void get_smsc(const struct request *request);
+void set_smsc(const struct request *request);
+void set_cell_message_types(const struct request *request);
+void get_cell_message_types(const struct request *request);
+void activate_cell_messages(const struct request *request);
+void on_sms(int sim, const void *content);
+void on_sms_report(int sim, const void *content);
+void on_sms_stored(int sim, const void *content);
+void on_sms_ready(int sim);
+void on_cell_message(int sim, const void *content);
 
 #endif
