@@ -121,6 +121,7 @@ struct modem_question {
     int answer; /* the message to wait for, or MODEM_ANY; then the one that came */
     int timeout; /* seconds */
     bool notification; /* the answer comes with any transaction number */
+    bool any_sim;      /* and that one for any SIM */
     bool done;
     struct rpc_received *received;
     int result;       /* of the answer; modem_wait() knows the good ones */

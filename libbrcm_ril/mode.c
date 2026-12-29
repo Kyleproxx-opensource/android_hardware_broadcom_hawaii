@@ -17,6 +17,8 @@
 /* The modem keeps this when rild restarts */
 #define PROPERTY_DATA_SIM "ril.data.sim"
 
+enum { ELEMENT_NETWORKS = 0xd03 };
+
 enum { CLASS_WITH_DATA = 1, CLASS_WITHOUT_DATA = 3 };
 enum { NETWORK_GSM = 0, NETWORK_BOTH = 2, NETWORK_UMTS = 3 };
 enum { BAND_ANY = 0 };
@@ -24,7 +26,6 @@ enum { BAND_ANY = 0 };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int data_sim;
 static int wanted[SIM_COUNT_MAX] = { PREF_NET_TYPE_GSM_WCDMA, PREF_NET_TYPE_GSM_WCDMA };
-static int networks[SIM_COUNT_MAX] = { -1, -1 }; /* what the modem has */
 
 static int get_network(int sim)
 {
@@ -35,23 +36,35 @@ static int get_network(int sim)
 
 static bool send_networks(int first, int second)
 {
-    return TELL_AND_WAIT(0, 0x218, NetRegApi_SetSupportedRATandBand, first, BAND_ANY, second,
-                         BAND_ANY);
+    struct modem_question q;
+    modem_begin(&q, 0, 0x218);
+    q.notification = true;
+    q.any_sim = true; /* it comes for the SIM that changes */
+    q.timeout = 180;  /* the modem may finish a search for networks first */
+    CAPI2_NetRegApi_SetSupportedRATandBand(&q.client, first, BAND_ANY, second, BAND_ANY);
+    bool ok = modem_wait(&q);
+    modem_end(&q);
+    if (!ok)
+        ALOGE("networks %d and %d not set", first, second);
+    return ok;
 }
 
 /* With the lock */
 static bool set_networks(void)
 {
     int first = get_network(0), second = get_network(1);
+    int32_t networks[SIM_COUNT_MAX]; /* what the modem has */
+    for (int i = 0; i < SIM_COUNT_MAX; i++) {
+        if (!modem_get_element(i, ELEMENT_NETWORKS, &networks[i], sizeof(networks[i])))
+            return false;
+    }
     if (first == networks[0] && second == networks[1])
         return true;
     /* 3G cannot move directly from one to the other */
-    if (networks[0] >= 0 && first != networks[0] && second != networks[1])
-        send_networks(NETWORK_GSM, NETWORK_GSM);
-    bool ok = send_networks(first, second);
-    networks[0] = ok ? first : -1;
-    networks[1] = ok ? second : -1;
-    return ok;
+    if (first != networks[0] && second != networks[1] &&
+        !send_networks(NETWORK_GSM, NETWORK_GSM))
+        return false;
+    return send_networks(first, second);
 }
 
 /* With the lock */
@@ -90,7 +103,7 @@ void allow_data(const struct request *request)
         if (sim != data_sim) {
             forget_connections(1 - sim);
             ok = set_data_sim(sim);
-            set_networks();
+            set_networks(); /* without 3G there is still data */
             ALOGI("sim %d: %s data", sim, ok ? "has" : "cannot have");
         }
         pthread_mutex_unlock(&lock);

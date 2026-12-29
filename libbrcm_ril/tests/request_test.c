@@ -380,6 +380,14 @@ static void test_services(void)
 }
 
 /* No connection is made */
+static bool has_networks(int first, int second)
+{
+    int32_t networks[2] = { -1, -1 };
+    modem_get_element(0, 0xd03, &networks[0], sizeof(networks[0]));
+    modem_get_element(1, 0xd03, &networks[1], sizeof(networks[1]));
+    return networks[0] == first && networks[1] == second;
+}
+
 static void test_data(void)
 {
     char *settings[] = { "1", "0", "test", "", "", "0", "IP", NULL };
@@ -402,12 +410,14 @@ static void test_data(void)
     check("only 2G", ask(RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, &gsm, sizeof(gsm)) &&
                      ask(RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE, NULL, 0) &&
                      *(int *)result == gsm);
-    check("as before", ask(RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, &type, sizeof(type)));
+    check("as before", ask(RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, &type, sizeof(type)) &&
+                       has_networks(2, 0));
     check("data allowed", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)));
     test_sim = 1;
-    check("data for the other SIM", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)));
+    check("data for the other SIM", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)) &&
+                                    has_networks(0, 2));
     test_sim = 0;
-    check("and back", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)));
+    check("and back", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)) && has_networks(2, 0));
 
     check("causes", convert_cause(75) == 27 && convert_cause(77) == 29 &&
                     convert_cause(106) == 8 && convert_cause(1) == PDP_FAIL_ERROR_UNSPECIFIED);

@@ -35,7 +35,7 @@ static void on_message(struct rpc_message *m, struct rpc_received *received, uin
     pthread_mutex_lock(&lock);
     for (struct modem_question *q = questions; q; q = q->next) {
         if ((q->answer != m->id && q->answer != MODEM_ANY) || q->done ||
-            (q->notification ? q->client.sim != message->client.sim :
+            (q->notification ? !q->any_sim && q->client.sim != message->client.sim :
                                q->client.transaction != m->transaction))
             continue;
         uint32_t size;
