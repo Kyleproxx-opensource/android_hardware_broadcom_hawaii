@@ -1,0 +1,100 @@
+/*
+ * Copyright (C) 2026 The LineageOS Project
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Questions to the modem, and their answers.
+ */
+#ifndef HAWAII_RIL_MODEM_H
+#define HAWAII_RIL_MODEM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "../libcapi2/capi2.h"
+
+enum { SIM_COUNT_MAX = 2 };
+
+/* The functions of libcapi2 */
+#define REQUEST(name, ...) void CAPI2_##name(struct capi2_client *client, ##__VA_ARGS__)
+REQUEST(ISimApi_ActivateIsimAppli);
+REQUEST(ISimApi_IsIsimSupported);
+REQUEST(MsDbApi_GetElement, int32_t element);
+REQUEST(MsDbApi_SetElement, const MS_Element *element);
+REQUEST(NetRegApi_GetPLMNNameByCode, uint16_t mcc, uint8_t mnc, uint16_t lac, uint8_t ucs2);
+REQUEST(NetRegApi_SetMSClass, uint8_t ms_class);
+REQUEST(NetRegApi_SetSupportedRATandBand, int32_t rat1, int32_t band1, int32_t rat2,
+        int32_t band2);
+REQUEST(NetRegApi_SetTZUpdateMode, int32_t mode);
+REQUEST(PdpApi_SetPDPNWIControlFlag, uint8_t flag);
+REQUEST(PhoneCtrlApi_GetRxSignalInfo);
+REQUEST(PhoneCtrlApi_GetSystemState);
+REQUEST(PhoneCtrlApi_ProcessNoRfReq);
+REQUEST(PhoneCtrlApi_ProcessPowerUpReq);
+REQUEST(PhoneCtrlApi_SetPagingStatus, uint8_t status);
+REQUEST(PhoneCtrlApi_SetRssiThreshold, uint8_t gsm_level, uint8_t gsm_quality, uint8_t umts_level,
+        uint8_t umts_quality);
+REQUEST(SYSPARM_GetImeiString, int32_t sim);
+REQUEST(SimApi_GetIMSI);
+REQUEST(SimApi_GetPinStatus);
+REQUEST(SimApi_IsOperationRestricted);
+REQUEST(SimApi_IsPINBlocked, int32_t chv);
+REQUEST(SimApi_IsPINRequired);
+REQUEST(SimApi_IsPUKBlocked, int32_t chv);
+REQUEST(SimApi_PowerOnOffCard, int32_t on, int32_t mode);
+REQUEST(SimApi_SendChangeChvReq, int32_t chv, const CHVString *old_pin, const CHVString *new_pin);
+REQUEST(SimApi_SendRemainingPinAttemptReq);
+REQUEST(SimApi_SendSetChv1OnOffReq, const CHVString *pin, uint8_t on);
+REQUEST(SimApi_SendSetOperStateReq, int32_t state, const CHVString *pin2);
+REQUEST(SimApi_SendUnblockChvReq, int32_t chv, const PUKString *puk, const CHVString *new_pin);
+REQUEST(SimApi_SendVerifyChvReq, int32_t chv, const CHVString *pin);
+REQUEST(SimApi_SubmitRestrictedAccessReq, uint8_t socket_id, int32_t command, int32_t file,
+        int32_t directory, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t path_length,
+        const uint16_t *path, const uint8_t *data);
+REQUEST(SmsApi_SetSmsReadStatusChangeMode, uint8_t mode);
+REQUEST(SmsApi_SetVMIndOnOff, uint8_t on);
+#undef REQUEST
+void CAPI2_SYSPARM_GetSWVersion(uint32_t transaction, uint8_t client_id);
+void CAPI2_SYS_SetFilteredEventMask(uint32_t transaction, uint8_t client_id,
+                                    const uint16_t *messages, uint8_t count, int32_t enable);
+
+/*
+ * A question: modem_begin(), a CAPI2 function with &q.client, modem_wait(),
+ * modem_end(). MODEM_ASK does the first three.
+ */
+struct modem_question {
+    struct capi2_client client;
+    int answer; /* the message to wait for */
+    int timeout; /* seconds */
+    bool notification; /* the answer comes with any transaction number */
+    bool done;
+    struct rpc_received *received;
+    int result;       /* of the answer, 0: good */
+    const void *data; /* its content, until modem_end(), or NULL */
+    struct modem_question *next;
+};
+
+bool modem_init(void);
+/* sim: 0 or 1 */
+void modem_begin(struct modem_question *question, int sim, int answer);
+/* false: no answer, or an error */
+bool modem_wait(struct modem_question *question);
+void modem_end(struct modem_question *question);
+
+#define MODEM_ASK(question, sim, answer, function, ...) \
+    (modem_begin(question, sim, answer), \
+     CAPI2_##function(&(question)->client, ##__VA_ARGS__), modem_wait(question))
+
+/* The same for functions whose real answer comes later, as a notification */
+#define MODEM_ASK_NOTIFICATION(question, sim, answer, function, ...) \
+    (modem_begin(question, sim, answer), (question)->notification = true, \
+     CAPI2_##function(&(question)->client, ##__VA_ARGS__), modem_wait(question))
+
+/* Reads a setting or state of the modem, size bytes */
+bool modem_get_element(int sim, int element, void *value, size_t size);
+bool modem_set_element(int sim, int element, const void *value, size_t size);
+bool modem_set_flag(int sim, int element, uint8_t value);
+
+/* Called in the order in which they come, content may be NULL */
+void on_modem_notification(int sim, int id, const void *content);
+
+#endif
