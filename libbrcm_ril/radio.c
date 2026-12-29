@@ -58,16 +58,6 @@ static void set_radio_state(int sim, RIL_RadioState state)
         send_event(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0, sim);
 }
 
-/* For questions where only the answer itself matters */
-#define TELL(sim, answer, function, ...) ({ \
-    struct modem_question q_; \
-    bool ok_ = MODEM_ASK(&q_, sim, answer, function, ##__VA_ARGS__); \
-    modem_end(&q_); \
-    if (!ok_) \
-        ALOGE("sim %d: %s failed", sim, #function); \
-    ok_; \
-})
-
 #define TELL_AND_WAIT(sim, answer, function, ...) ({ \
     struct modem_question q_; \
     bool ok_ = MODEM_ASK_NOTIFICATION(&q_, sim, answer, function, ##__VA_ARGS__); \

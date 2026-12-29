@@ -35,14 +35,6 @@ static void answer_result(const struct request *request, bool ok)
     answer(request, ok ? RIL_E_SUCCESS : RIL_E_GENERIC_FAILURE, NULL, 0);
 }
 
-/* A question whose answer has no content */
-#define TELL(sim, answer, function, ...) ({ \
-    struct modem_question q_; \
-    bool ok_ = MODEM_ASK(&q_, sim, answer, function, ##__VA_ARGS__); \
-    modem_end(&q_); \
-    ok_; \
-})
-
 /*
  * Sending
  */
@@ -108,8 +100,7 @@ void send_sms(const struct request *request)
 
     if (more)
         expect_more_messages(sim, true);
-    modem_begin(&q, sim, 0x406);
-    q.other_answer = ANSWER_REFUSED_BY_SIM;
+    modem_begin(&q, sim, MODEM_ANY);
     q.timeout = 180; /* the modem has its own limits */
     CAPI2_SmsApi_SendSMSPduReq(&q.client, size, pdu, &center);
     bool ok = modem_wait(&q);
@@ -164,32 +155,12 @@ static bool send_ack(int sim, int ack)
     return TELL(sim, 0x42f9, SmsApi_SendAckToNetwork, last_type[sim], ack);
 }
 
-/* false: it could not be read or written */
-static bool access_sms_status(int sim, bool update, uint8_t *flag)
-{
-    static const uint16_t path[] = { 0x3f00, 0x7f10 };
-    struct modem_question q;
-    const SIM_RESTRICTED_ACCESS_DATA *result;
-    uint8_t data[2] = { *flag };
-
-    bool ok = MODEM_ASK(&q, sim, 0xc60, SimApi_SubmitRestrictedAccessReq, 0,
-                        update ? 0xd6 : 0xb0, FILE_SMS_STATUS, is_usim(sim) ? 0x7fff : 0x7f10, 0,
-                        SMS_STATUS_FLAG, 1, 1, path, data) &&
-              (result = q.data) && !result->simAccess && result->sw1 == 0x90;
-    if (ok && !update) {
-        ok = result->data_len >= 1;
-        if (ok)
-            *flag = result->data[0];
-    }
-    modem_end(&q);
-    return ok;
-}
-
 static void refuse_for_memory(int sim)
 {
     uint8_t flag = NO_MEMORY;
     send_ack(sim, ACK_NO_MEMORY);
-    if (!access_sms_status(sim, true, &flag))
+    if (access_sim_file(sim, COMMAND_UPDATE_BINARY, FILE_SMS_STATUS, DIRECTORY_TELECOM, 0,
+                        SMS_STATUS_FLAG, 1, &flag) < 0)
         ALOGE("sim %d: cannot store that there is no memory", sim);
 }
 
@@ -227,9 +198,12 @@ void report_sms_memory(const struct request *request)
     uint8_t flag = HAS_MEMORY;
     bool ok = true;
 
-    if (*available && access_sms_status(sim, false, &flag) && flag == NO_MEMORY) {
+    if (*available && access_sim_file(sim, COMMAND_READ_BINARY, FILE_SMS_STATUS, DIRECTORY_TELECOM,
+                                      0, SMS_STATUS_FLAG, 1, &flag) == 1 && flag == NO_MEMORY) {
         flag = HAS_MEMORY;
-        ok = access_sms_status(sim, true, &flag) && TELL(sim, 0x4135, SmsApi_SendMemAvailInd);
+        ok = access_sim_file(sim, COMMAND_UPDATE_BINARY, FILE_SMS_STATUS, DIRECTORY_TELECOM, 0,
+                             SMS_STATUS_FLAG, 1, &flag) == 0 &&
+             TELL(sim, 0x4135, SmsApi_SendMemAvailInd);
     }
     answer_result(request, ok);
 }
@@ -400,7 +374,7 @@ void on_sms(int sim, const void *content)
     last_type[sim] = message->smsMti;
     if (message->u.value_0x0.smsDcs.smsMsgClass == CLASS_SIM &&
         !is_voice_mail(&message->smsAddress) && message->u.value_0x0.procId != 0x40)
-        run_later(sim, store_message, message, sizeof(*message));
+        run_later(sim, MAIN, store_message, message, sizeof(*message));
     else
         send_pdu(sim, RIL_UNSOL_RESPONSE_NEW_SMS, message->textData, pdu_size(message));
 }
@@ -429,7 +403,7 @@ void on_sms_stored(int sim, const void *content)
 
 void on_sms_ready(int sim)
 {
-    run_later(sim, check_storage, NULL, 0);
+    run_later(sim, MAIN, check_storage, NULL, 0);
 }
 
 /*

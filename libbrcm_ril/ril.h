@@ -26,9 +26,13 @@ void send_event(int number, const void *data, size_t size, int sim);
 
 typedef void (*request_handler)(const struct request *request);
 
+/* What waits long for the network has its own queue */
+enum queue_type { MAIN, SEND_SMS, CALLS, QUEUE_COUNT };
+
 /* Calls the handler with a copy of the data, after the requests that are waiting.
  * The request has no number and wants no answer. */
-void run_later(int sim, request_handler handler, const void *data, size_t size);
+void run_later(int sim, enum queue_type queue, request_handler handler, const void *data,
+               size_t size);
 
 /* hex.c */
 int read_hex(const char *text, uint8_t *data, int size); /* -1: not good, or too long */
@@ -74,6 +78,51 @@ extern int isim_sockets[]; /* of each SIM, -1: none */
 
 /* sim_files.c */
 void sim_io(const struct request *request);
+
+/* 3GPP TS 51.011 9.2 */
+enum {
+    COMMAND_READ_BINARY = 0xb0,
+    COMMAND_READ_RECORD = 0xb2,
+    COMMAND_GET_RESPONSE = 0xc0,
+    COMMAND_UPDATE_BINARY = 0xd6,
+    COMMAND_UPDATE_RECORD = 0xdc,
+};
+enum { DIRECTORY_TELECOM = 0x7f10, DIRECTORY_GSM = 0x7f20 };
+
+/* p3 bytes. The directory is that on a 2G SIM. Returns the number of bytes read, -1: error */
+int access_sim_file(int sim, int command, int file, int directory, int p1, int p2, int p3,
+                    uint8_t *data);
+/* The size of a record, 0: error */
+int get_sim_record_size(int sim, int file, int directory, int *count);
+
+/* emergency.c */
+void read_emergency_numbers(const struct request *request);
+bool is_emergency_number(int sim, const char *number);
+
+/* calls.c */
+void get_current_calls(const struct request *request);
+void dial(const struct request *request);
+void answer_call(const struct request *request);
+void hang_up(const struct request *request);
+void hang_up_waiting_or_held(const struct request *request);
+void hang_up_active_and_resume(const struct request *request);
+void switch_calls(const struct request *request);
+void join_calls(const struct request *request);
+void split_call(const struct request *request);
+void transfer_calls(const struct request *request);
+void reject_call(const struct request *request);
+void get_last_call_cause(const struct request *request);
+void send_tone(const struct request *request);
+void start_tone(const struct request *request);
+void stop_tone(const struct request *request);
+void set_mute(const struct request *request);
+void get_mute(const struct request *request);
+void on_incoming_call(int sim, const void *content);
+void on_call_connected(int sim, const void *content);
+void on_call_progress(int sim, const void *content);
+void on_call_status(int sim, const void *content);
+void on_call_end(int sim, int result, const void *content);
+void on_call_refused(int sim);
 
 /* sms.c */
 void send_sms(const struct request *request);

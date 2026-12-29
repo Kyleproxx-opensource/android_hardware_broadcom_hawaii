@@ -40,6 +40,7 @@ void on_sim_detected(int sim, const void *content)
     app_types[sim] = *type;
     isim_active[sim] = false;
     isim_sockets[sim] = -1;
+    run_later(sim, MAIN, read_emergency_numbers, NULL, 0);
     send_event(RIL_UNSOL_RESPONSE_SIM_STATUS_CHANGED, NULL, 0, sim);
 }
 

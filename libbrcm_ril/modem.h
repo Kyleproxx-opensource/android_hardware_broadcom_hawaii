@@ -7,6 +7,7 @@
 #ifndef HAWAII_RIL_MODEM_H
 #define HAWAII_RIL_MODEM_H
 
+#include <log/log.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -16,6 +17,26 @@ enum { SIM_COUNT_MAX = 2 };
 
 /* The functions of libcapi2 */
 #define REQUEST(name, ...) void CAPI2_##name(struct capi2_client *client, ##__VA_ARGS__)
+REQUEST(CcApi_AcceptVoiceCall, uint8_t call);
+REQUEST(CcApi_AcceptWaitingCall);
+REQUEST(CcApi_EndCall, uint8_t call);
+REQUEST(CcApi_EndMPTYCalls);
+REQUEST(CcApi_GetAllCallIndex);
+REQUEST(CcApi_GetAllCallStates);
+REQUEST(CcApi_GetCallNumber, uint8_t call);
+REQUEST(CcApi_GetCallType, uint8_t call);
+REQUEST(CcApi_HoldCall, uint8_t call);
+REQUEST(CcApi_IsCurrentStateMpty, uint8_t call);
+REQUEST(CcApi_JoinCall, uint8_t call);
+REQUEST(CcApi_MakeVoiceCall, const uint8_t *number, VoiceCallParam param);
+REQUEST(CcApi_ResetDtmfToneTimer, uint8_t call, int32_t timer);
+REQUEST(CcApi_RetrieveCall, uint8_t call);
+REQUEST(CcApi_SendDtmfTone, const ApiDtmf *tone);
+REQUEST(CcApi_SetDtmfToneTimer, uint8_t call, int32_t timer, uint32_t duration);
+REQUEST(CcApi_SplitCall, uint8_t call);
+REQUEST(CcApi_StopDtmfTone, const ApiDtmf *tone);
+REQUEST(CcApi_SwapCall, uint8_t call);
+REQUEST(CcApi_TransferCall, uint8_t call);
 REQUEST(ISimApi_ActivateIsimAppli);
 REQUEST(ISimApi_IsIsimSupported);
 REQUEST(MsDbApi_GetElement, int32_t element);
@@ -80,15 +101,16 @@ void CAPI2_SYS_SetFilteredEventMask(uint32_t transaction, uint8_t client_id,
  * A question: modem_begin(), a CAPI2 function with &q.client, modem_wait(),
  * modem_end(). MODEM_ASK does the first three.
  */
+enum { MODEM_ANY = 0 };
+
 struct modem_question {
     struct capi2_client client;
-    int answer; /* the message to wait for; then the one that came */
-    int other_answer; /* another possible one, or 0 */
+    int answer; /* the message to wait for, or MODEM_ANY; then the one that came */
     int timeout; /* seconds */
     bool notification; /* the answer comes with any transaction number */
     bool done;
     struct rpc_received *received;
-    int result;       /* of the answer, 0: good */
+    int result;       /* of the answer; modem_wait() knows the good ones */
     const void *data; /* its content, until modem_end(), or NULL */
     struct modem_question *next;
 };
@@ -99,10 +121,29 @@ void modem_begin(struct modem_question *question, int sim, int answer);
 /* false: no answer, or an error */
 bool modem_wait(struct modem_question *question);
 void modem_end(struct modem_question *question);
+void modem_forget(struct modem_question *question); /* no answer is wanted */
 
 #define MODEM_ASK(question, sim, answer, function, ...) \
     (modem_begin(question, sim, answer), \
      CAPI2_##function(&(question)->client, ##__VA_ARGS__), modem_wait(question))
+
+/* When only the answer itself matters */
+#define TELL(sim, answer, function, ...) ({ \
+    struct modem_question q_; \
+    bool ok_ = MODEM_ASK(&q_, sim, answer, function, ##__VA_ARGS__); \
+    modem_end(&q_); \
+    if (!ok_) \
+        ALOGE("sim %d: %s failed", sim, #function); \
+    ok_; \
+})
+
+/* Does not wait: everything that follows comes as a notification */
+#define MODEM_START(sim, function, ...) ({ \
+    struct modem_question q_; \
+    modem_begin(&q_, sim, MODEM_ANY); \
+    modem_forget(&q_); \
+    CAPI2_##function(&q_.client, ##__VA_ARGS__); \
+})
 
 /* The same for functions whose real answer comes later, as a notification */
 #define MODEM_ASK_NOTIFICATION(question, sim, answer, function, ...) \
@@ -114,7 +155,7 @@ bool modem_get_element(int sim, int element, void *value, size_t size);
 bool modem_set_element(int sim, int element, const void *value, size_t size);
 bool modem_set_flag(int sim, int element, uint8_t value);
 
-/* Called in the order in which they come, content may be NULL */
-void on_modem_notification(int sim, int id, const void *content);
+/* Called in the order in which they come. The content is NULL when result says why. */
+void on_modem_notification(int sim, int id, int result, const void *content);
 
 #endif

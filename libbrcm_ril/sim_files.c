@@ -4,20 +4,18 @@
  *
  * Android's access to the files on the SIM card.
  */
+#define LOG_TAG "RIL"
+
 #include <string.h>
 
 #include "modem.h"
 #include "ril.h"
-
-/* 3GPP TS 51.011 9.2 */
-enum { COMMAND_UPDATE_RECORD = 0xdc, COMMAND_GET_RESPONSE = 0xc0 };
 
 enum {
     FILE_IMAGES = 0x4f20,
     FILE_FIXED_NUMBERS = 0x6f3b,
     DIRECTORY_ROOT = 0x3f00,
     DIRECTORY_APP = 0x7fff, /* of the application in use */
-    DIRECTORY_GSM = 0x7f20,
 };
 
 enum { PATH_MAX_LEVELS = 5, DATA_MAX = 255 };
@@ -123,6 +121,61 @@ static bool is_good(int sw1, int sw2)
 {
     return sw1 == 0x90 || sw1 == 0x91 || sw1 == 0x9e || sw1 == 0x9f ||
            (sw1 == 0x92 && !(sw2 & 0xf0));
+}
+
+int access_sim_file(int sim, int command, int file, int directory, int p1, int p2, int p3,
+                    uint8_t *data)
+{
+    static const uint16_t path[] = { DIRECTORY_ROOT };
+    uint8_t buffer[DATA_MAX] = { 0 };
+    struct modem_question q;
+    const SIM_RESTRICTED_ACCESS_DATA *result = NULL;
+    int size = -1;
+
+    if (is_usim(sim))
+        directory = DIRECTORY_APP;
+    if (command == COMMAND_UPDATE_BINARY)
+        memcpy(buffer, data, p3);
+    if (MODEM_ASK(&q, sim, 0xc60, SimApi_SubmitRestrictedAccessReq, 0, command, file, directory,
+                  p1, p2, p3, 1, path, buffer) &&
+        (result = q.data) && !result->simAccess && result->sw1 == 0x90) {
+        size = 0;
+        if (command != COMMAND_UPDATE_BINARY) {
+            size = result->data_len < p3 ? result->data_len : p3;
+            memcpy(data, result->data, size);
+        }
+    }
+    if (size < 0 && q.data)
+        ALOGI("sim %d: file %x, record %d: access %d, status %x%02x", sim, file, p1,
+              result->simAccess, result->sw1, result->sw2);
+    modem_end(&q);
+    return size;
+}
+
+int get_sim_record_size(int sim, int file, int directory, int *count)
+{
+    static const uint16_t path[] = { DIRECTORY_ROOT };
+    static const uint8_t nothing[DATA_MAX];
+    struct modem_question q;
+    const SIM_RESTRICTED_ACCESS_DATA *result;
+    int size = 0;
+
+    if (is_usim(sim))
+        directory = DIRECTORY_APP;
+    if (MODEM_ASK(&q, sim, 0xc60, SimApi_SubmitRestrictedAccessReq, 0, COMMAND_GET_RESPONSE, file,
+                  directory, 0, 0, DESCRIPTION_SIZE, 1, path, nothing) &&
+        (result = q.data) && !result->simAccess && is_good(result->sw1, result->sw2) &&
+        result->data_len >= DESCRIPTION_SIZE && result->data_len <= 256) {
+        uint8_t description[DESCRIPTION_SIZE];
+        if (is_usim(sim))
+            convert_description(description, file, result->data, result->data_len);
+        else
+            memcpy(description, result->data, DESCRIPTION_SIZE);
+        size = description[14];
+        *count = size ? (description[2] << 8 | description[3]) / size : 0;
+    }
+    modem_end(&q);
+    return size;
 }
 
 void sim_io(const struct request *request)

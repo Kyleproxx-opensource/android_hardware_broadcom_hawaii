@@ -51,6 +51,7 @@ static void on_complete(RIL_Token t, RIL_Errno e, void *data, size_t size)
 }
 
 static int event;
+static int first_event, first_number; /* since it was set to 0 */
 static uint8_t event_data[512];
 static size_t event_size;
 
@@ -58,6 +59,10 @@ static void on_event(int number, const void *data, size_t size, RIL_SOCKET_ID si
 {
     printf("  event %d, %zu bytes\n", number, size);
     event = number;
+    if (!first_event) {
+        first_event = number;
+        first_number = data && size >= sizeof(int) ? *(const int *)data : -1;
+    }
     event_size = size;
     memset(event_data, 0, sizeof(event_data));
     memcpy(event_data, data, data && size < sizeof(event_data) ? size : 0);
@@ -220,23 +225,70 @@ static void test_received(void)
     };
     SmsIncMsgStoredResult stored = { .rec_no = 4 };
 
-    on_modem_notification(0, 0x400, &message);
-    check("message", event == RIL_UNSOL_RESPONSE_NEW_SMS && !strcmp((char *)event_data, "0004AB0C"));
-    on_modem_notification(0, 0x404, &message);
+    on_modem_notification(0, 0x400, 0, &message);
+    check("message", event == RIL_UNSOL_RESPONSE_NEW_SMS &&
+                     !strcmp((char *)event_data, "0004AB0C"));
+    on_modem_notification(0, 0x404, 0, &message);
     check("report", event == RIL_UNSOL_RESPONSE_NEW_SMS_STATUS_REPORT &&
                     !strcmp((char *)event_data, "000004AB0C"));
-    on_modem_notification(0, 0x401, &stored);
+    on_modem_notification(0, 0x401, 0, &stored);
     check("on the SIM", event == RIL_UNSOL_RESPONSE_NEW_SMS_ON_SIM && *(int *)event_data == 5);
-    on_modem_notification(0, 0x402, &cell);
+    on_modem_notification(0, 0x402, 0, &cell);
     check("alert", event == RIL_UNSOL_RESPONSE_NEW_BROADCAST_SMS && event_size == 88 &&
                    !memcmp(event_data, "\x40\x12\x11\x12\x0f\x23", 6) &&
                    !memcmp(event_data + 6, full, sizeof(full)));
     cell.Dcs = 0x48; /* 16 bit characters stay as they are */
-    on_modem_notification(0, 0x402, &cell);
+    on_modem_notification(0, 0x402, 0, &cell);
     check("other alert", event_data[6 + 3] == 0x0e && !event_data[6 + 4]);
     event = 0;
-    on_modem_notification(0, 0x400, NULL);
+    on_modem_notification(0, 0x400, 0, NULL);
     check("nothing without content", !event);
+}
+
+/* No call is made */
+static void test_calls(void)
+{
+    int number = 5;
+    RIL_Dial bad = { .address = "12x4" };
+    CallStatusMsg status = { .callIndex = 1, .cCallType = 0, .cCallState = 6 };
+    VoiceCallConnectMsg connected = { .callIndex = 1 };
+    VoiceCallPreConnectMsg progress = { .callIndex = 1, .progressInd = 8 };
+    VoiceCallReleaseMsg end = { .callIndex = 1, .cause = 17 };
+
+    check("no calls", ask(RIL_REQUEST_GET_CURRENT_CALLS, NULL, 0) && !result_size);
+    check("refuse a bad number", !ask(RIL_REQUEST_DIAL, &bad, sizeof(bad)));
+    check("its cause", ask(RIL_REQUEST_LAST_CALL_FAIL_CAUSE, NULL, 0) &&
+                       *(int *)result == CALL_FAIL_INVALID_NUMBER_FORMAT);
+    check("nothing to end", !ask(RIL_REQUEST_HANGUP, &number, sizeof(number)));
+    check("nothing to answer", !ask(RIL_REQUEST_ANSWER, NULL, 0));
+    check("nothing to switch", !ask(RIL_REQUEST_SWITCH_WAITING_OR_HOLDING_AND_ACTIVE, NULL, 0));
+    check("nothing to join", !ask(RIL_REQUEST_CONFERENCE, NULL, 0));
+    check("no tone", !ask(RIL_REQUEST_DTMF_START, "5", sizeof(char *)));
+    check("mute", ask(RIL_REQUEST_SET_MUTE, &number, sizeof(number)) &&
+                  ask(RIL_REQUEST_GET_MUTE, NULL, 0) && *(int *)result == 1);
+    number = 0;
+    ask(RIL_REQUEST_SET_MUTE, &number, sizeof(number));
+
+    first_event = 0;
+    on_modem_notification(0, 0x310, 0, &status);
+    check("the phone plays the tone", first_event == RIL_UNSOL_RINGBACK_TONE && first_number == 1);
+    first_event = 0;
+    on_modem_notification(0, 0x301, 0, &connected);
+    check("until somebody answers", first_event == RIL_UNSOL_RINGBACK_TONE && !first_number);
+    on_modem_notification(0, 0x304, 0, &progress);
+    first_event = 0;
+    on_modem_notification(0, 0x310, 0, &status);
+    check("not when the network does", first_event == RIL_UNSOL_RESPONSE_CALL_STATE_CHANGED);
+    on_modem_notification(0, 0x305, 0, &end);
+    check("busy", ask(RIL_REQUEST_LAST_CALL_FAIL_CAUSE, NULL, 0) &&
+                  *(int *)result == CALL_FAIL_BUSY);
+    on_modem_notification(0, 0x305, 352, NULL);
+    check("still busy", ask(RIL_REQUEST_LAST_CALL_FAIL_CAUSE, NULL, 0) &&
+                        *(int *)result == CALL_FAIL_BUSY);
+    check("emergency numbers", is_emergency_number(0, "112") && is_emergency_number(0, "911") &&
+                               is_emergency_number(0, "000") && !is_emergency_number(0, "11") &&
+                               !is_emergency_number(0, "1123") && !is_emergency_number(0, "") &&
+                               !is_emergency_number(0, "112,911"));
 }
 
 static void test_memory(void)
@@ -262,6 +314,7 @@ int main(void)
     test_center();
     test_memory();
     test_received();
+    test_calls();
     test_cell_messages();
     printf("%d failures\n", failures);
     return failures != 0;

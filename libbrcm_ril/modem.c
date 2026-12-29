@@ -34,7 +34,7 @@ static void on_message(struct rpc_message *m, struct rpc_received *received, uin
 
     pthread_mutex_lock(&lock);
     for (struct modem_question *q = questions; q; q = q->next) {
-        if ((q->answer != m->id && (!q->other_answer || q->other_answer != m->id)) || q->done ||
+        if ((q->answer != m->id && q->answer != MODEM_ANY) || q->done ||
             (q->notification ? q->client.sim != message->client.sim :
                                q->client.transaction != m->transaction))
             continue;
@@ -57,7 +57,7 @@ static void on_message(struct rpc_message *m, struct rpc_received *received, uin
     CAPI2_GetPayloadInfo(message, m->id, &content, &size);
     int sim = message->client.sim == 2 ? 1 : 0;
     ALOGV("message 0x%x, transaction %u, sim %d", m->id, m->transaction, sim);
-    on_modem_notification(sim, m->id, content);
+    on_modem_notification(sim, m->id, message->result, content);
     RPC_SYSFreeResultDataBuffer(received);
 }
 
@@ -103,6 +103,29 @@ void modem_begin(struct modem_question *q, int sim, int answer)
     pthread_mutex_unlock(&lock);
 }
 
+/* Actions with calls have their own good results: the odd numbers here */
+static bool is_good(int result)
+{
+    return !result || (result >= 353 && result <= 379 && result % 2 && result != 355);
+}
+
+static void remove_question(struct modem_question *q)
+{
+    for (struct modem_question **p = &questions; *p; p = &(*p)->next) {
+        if (*p == q) {
+            *p = q->next;
+            break;
+        }
+    }
+}
+
+void modem_forget(struct modem_question *q)
+{
+    pthread_mutex_lock(&lock);
+    remove_question(q);
+    pthread_mutex_unlock(&lock);
+}
+
 bool modem_wait(struct modem_question *q)
 {
     struct timespec end;
@@ -113,18 +136,13 @@ bool modem_wait(struct modem_question *q)
     pthread_mutex_lock(&lock);
     while (!q->done && error != ETIMEDOUT)
         error = pthread_cond_timedwait(&answered, &lock, &end);
-    for (struct modem_question **p = &questions; *p; p = &(*p)->next) {
-        if (*p == q) {
-            *p = q->next;
-            break;
-        }
-    }
+    remove_question(q);
     pthread_mutex_unlock(&lock);
     if (!q->done)
         ALOGE("no answer 0x%x from the modem", q->answer);
-    else if (q->result)
+    else if (!is_good(q->result))
         ALOGE("answer 0x%x: error %d", q->answer, q->result);
-    return q->done && !q->result;
+    return q->done && is_good(q->result);
 }
 
 void modem_end(struct modem_question *q)

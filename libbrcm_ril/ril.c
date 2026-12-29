@@ -26,9 +26,6 @@ struct job {
     uint64_t data[]; /* that of the request */
 };
 
-/* What waits long for the network has its own queue */
-enum queue_type { MAIN, SEND_SMS, QUEUE_COUNT };
-
 static struct queue {
     pthread_mutex_t lock;
     pthread_cond_t added;
@@ -36,7 +33,7 @@ static struct queue {
 } queues[SIM_COUNT_MAX][QUEUE_COUNT];
 
 /* What comes with a request */
-enum content { NOTHING, NUMBERS, STRING, STRINGS, SIM_IO, SMS_WRITE, CELL_MESSAGES };
+enum content { NOTHING, NUMBERS, STRING, STRINGS, SIM_IO, SMS_WRITE, CELL_MESSAGES, DIAL };
 
 static const struct handler {
     int number;
@@ -52,6 +49,15 @@ static const struct handler {
     { RIL_REQUEST_CHANGE_SIM_PIN, change_pin, STRINGS, MAIN },
     { RIL_REQUEST_CHANGE_SIM_PIN2, change_pin, STRINGS, MAIN },
     { RIL_REQUEST_GET_IMSI, get_imsi, NOTHING, MAIN },
+    { RIL_REQUEST_GET_CURRENT_CALLS, get_current_calls, NOTHING, CALLS },
+    { RIL_REQUEST_DIAL, dial, DIAL, CALLS },
+    { RIL_REQUEST_HANGUP, hang_up, NUMBERS, CALLS },
+    { RIL_REQUEST_HANGUP_WAITING_OR_BACKGROUND, hang_up_waiting_or_held, NOTHING, CALLS },
+    { RIL_REQUEST_HANGUP_FOREGROUND_RESUME_BACKGROUND, hang_up_active_and_resume, NOTHING, CALLS },
+    { RIL_REQUEST_SWITCH_WAITING_OR_HOLDING_AND_ACTIVE, switch_calls, NOTHING, CALLS },
+    { RIL_REQUEST_CONFERENCE, join_calls, NOTHING, CALLS },
+    { RIL_REQUEST_UDUB, reject_call, NOTHING, CALLS },
+    { RIL_REQUEST_LAST_CALL_FAIL_CAUSE, get_last_call_cause, NOTHING, CALLS },
     { RIL_REQUEST_SIGNAL_STRENGTH, get_signal_strength, NOTHING, MAIN },
     { RIL_REQUEST_VOICE_REGISTRATION_STATE, get_registration, NOTHING, MAIN },
     { RIL_REQUEST_DATA_REGISTRATION_STATE, get_registration, NOTHING, MAIN },
@@ -60,13 +66,21 @@ static const struct handler {
     { RIL_REQUEST_SEND_SMS_EXPECT_MORE, send_sms, STRINGS, SEND_SMS },
     { RIL_REQUEST_RADIO_POWER, set_radio_power, NUMBERS, MAIN },
     { RIL_REQUEST_SIM_IO, sim_io, SIM_IO, MAIN },
+    { RIL_REQUEST_DTMF, send_tone, STRING, CALLS },
     { RIL_REQUEST_SMS_ACKNOWLEDGE, acknowledge_sms, NUMBERS, MAIN },
     { RIL_REQUEST_GET_IMEI, get_imei, NOTHING, MAIN },
     { RIL_REQUEST_GET_IMEISV, get_imeisv, NOTHING, MAIN },
     { RIL_REQUEST_QUERY_FACILITY_LOCK, get_lock, STRINGS, MAIN },
     { RIL_REQUEST_SET_FACILITY_LOCK, set_lock, STRINGS, MAIN },
     { RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE, get_selection_mode, NOTHING, MAIN },
+    { RIL_REQUEST_ANSWER, answer_call, NOTHING, CALLS },
+    { RIL_REQUEST_DTMF_START, start_tone, STRING, CALLS },
+    { RIL_REQUEST_DTMF_STOP, stop_tone, NOTHING, CALLS },
     { RIL_REQUEST_BASEBAND_VERSION, get_baseband_version, NOTHING, MAIN },
+    { RIL_REQUEST_SEPARATE_CONNECTION, split_call, NUMBERS, CALLS },
+    { RIL_REQUEST_SET_MUTE, set_mute, NUMBERS, MAIN },
+    { RIL_REQUEST_GET_MUTE, get_mute, NOTHING, MAIN },
+    { RIL_REQUEST_EXPLICIT_CALL_TRANSFER, transfer_calls, NOTHING, CALLS },
     { RIL_REQUEST_WRITE_SMS_TO_SIM, write_sms_to_sim, SMS_WRITE, MAIN },
     { RIL_REQUEST_DELETE_SMS_ON_SIM, delete_sms_on_sim, NUMBERS, MAIN },
     { RIL_REQUEST_GSM_GET_BROADCAST_SMS_CONFIG, get_cell_message_types, NOTHING, MAIN },
@@ -99,7 +113,7 @@ void send_event(int number, const void *data, size_t size, int sim)
     env->OnUnsolicitedResponse(number, data, size, (RIL_SOCKET_ID)sim);
 }
 
-void on_modem_notification(int sim, int id, const void *content)
+void on_modem_notification(int sim, int id, int result, const void *content)
 {
     switch (id) {
     case 0x204:
@@ -113,6 +127,26 @@ void on_modem_notification(int sim, int id, const void *content)
         break;
     case 0x208:
         on_time(sim, content);
+        break;
+    case 0x300:
+    case 0x302:
+        on_incoming_call(sim, content);
+        break;
+    case 0x301:
+        on_call_connected(sim, content);
+        break;
+    case 0x304:
+        on_call_progress(sim, content);
+        break;
+    case 0x305:
+    case 0x306:
+        on_call_end(sim, result, content);
+        break;
+    case 0x310:
+        on_call_status(sim, content);
+        break;
+    case 0x2632:
+        on_call_refused(sim);
         break;
     case 0x400:
         on_sms(sim, content);
@@ -214,6 +248,7 @@ static struct job *make_job(const struct request *request, enum content content)
 {
     const RIL_SIM_IO_v6 *io = request->data;
     const RIL_SMS_WriteArgs *sms = request->data;
+    const RIL_Dial *call = request->data;
     char *const *strings = request->data;
     size_t string_count = content == STRINGS ? request->size / sizeof(char *) : 0;
     size_t strings_size = 0;
@@ -225,6 +260,7 @@ static struct job *make_job(const struct request *request, enum content content)
         r.size = string_size(request->data);
     if ((content == SIM_IO && r.size < sizeof(*io)) ||
         (content == SMS_WRITE && r.size < sizeof(*sms)) ||
+        (content == DIAL && r.size < sizeof(*call)) ||
         (content == NUMBERS && r.size < sizeof(int)) || (content == STRING && !r.size))
         return NULL;
     if (content == CELL_MESSAGES)
@@ -236,6 +272,8 @@ static struct job *make_job(const struct request *request, enum content content)
                        string_size(io->aidPtr);
     if (content == SMS_WRITE)
         strings_size = string_size(sms->pdu) + string_size(sms->smsc);
+    if (content == DIAL)
+        strings_size = string_size(call->address);
 
     struct job *job = make_plain_job(&r, strings_size);
     if (!job)
@@ -255,6 +293,11 @@ static struct job *make_job(const struct request *request, enum content content)
         copy->pdu = copy_string(&end, sms->pdu);
         copy->smsc = copy_string(&end, sms->smsc);
     }
+    if (content == DIAL) {
+        RIL_Dial *copy = (RIL_Dial *)job->data;
+        copy->address = copy_string(&end, call->address);
+        copy->uusInfo = NULL; /* not supported */
+    }
     return job;
 }
 
@@ -270,14 +313,15 @@ static void add_job(struct queue *q, struct job *job)
     pthread_mutex_unlock(&q->lock);
 }
 
-void run_later(int sim, request_handler handler, const void *data, size_t size)
+void run_later(int sim, enum queue_type queue, request_handler handler, const void *data,
+               size_t size)
 {
     struct request request = { .number = -1, .data = data, .size = size, .sim = sim };
     struct job *job = make_plain_job(&request, 0);
     if (!job)
         return;
     job->handler = handler;
-    add_job(&queues[sim][MAIN], job);
+    add_job(&queues[sim][queue], job);
 }
 
 static void on_request(int number, void *data, size_t size, RIL_Token token, RIL_SOCKET_ID socket)
