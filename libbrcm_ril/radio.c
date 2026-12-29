@@ -16,8 +16,6 @@
 #include "ril.h"
 
 #define REQUEST(name, ...) void CAPI2_##name(struct capi2_client *client, ##__VA_ARGS__)
-REQUEST(CcApi_SetElement, int32_t element, const CcApi_CompareObject *compare,
-        const CcApi_ElementValue *value);
 REQUEST(MsDbApi_SetElementEx, uint8_t count, const MS_Element *elements);
 REQUEST(SatkApi_SetTermProfile, const uint8_t *profile, uint8_t size);
 #undef REQUEST

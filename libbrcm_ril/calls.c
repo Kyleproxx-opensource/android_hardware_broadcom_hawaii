@@ -798,3 +798,33 @@ void on_call_refused(int sim)
     pthread_mutex_unlock(&lock);
     send_changed(sim);
 }
+
+/*
+ * Text telephones for deaf people. The modem has Android's numbers.
+ */
+
+enum { CALL_ELEMENT_TTY = 8, TTY_MODE_MAX = 3 };
+
+void set_tty_mode(const struct request *request)
+{
+    int mode = *(const int *)request->data;
+    if (mode < 0 || mode > TTY_MODE_MAX) {
+        answer(request, RIL_E_INVALID_ARGUMENTS, NULL, 0);
+        return;
+    }
+    CcApi_ElementValue value = { .value_0x8 = mode };
+    bool ok = TELL(request->sim, 0x46a5, CcApi_SetElement, CALL_ELEMENT_TTY, NULL, &value);
+    answer(request, ok ? RIL_E_SUCCESS : RIL_E_GENERIC_FAILURE, NULL, 0);
+}
+
+void get_tty_mode(const struct request *request)
+{
+    struct modem_question q;
+    const CcApi_GetElement_Rsp *element;
+    if (MODEM_ASK(&q, request->sim, 0x46a7, CcApi_GetElement, CALL_ELEMENT_TTY, NULL) &&
+        (element = q.data))
+        answer_number(request, element->u.value_0x8);
+    else
+        answer(request, RIL_E_GENERIC_FAILURE, NULL, 0);
+    modem_end(&q);
+}

@@ -47,6 +47,11 @@ static void on_complete(RIL_Token t, RIL_Errno e, void *data, size_t size)
             sprintf(result_text + strlen(result_text), " %d-%d", infos[i]->fromServiceId,
                     infos[i]->toServiceId);
     }
+    if (data && *(int *)t == RIL_REQUEST_QUERY_AVAILABLE_NETWORKS) {
+        char **fields = data;
+        for (size_t i = 0; i + 3 < size / sizeof(fields[0]); i += 4)
+            printf("  %s, %s, %s, %s\n", fields[i], fields[i + 1], fields[i + 2], fields[i + 3]);
+    }
     done = true;
     pthread_cond_signal(&changed);
     pthread_mutex_unlock(&test_lock);
@@ -445,6 +450,27 @@ static void test_data(void)
     system(command);
 }
 
+static void test_networks(void)
+{
+    int number = 2, off = 0;
+
+    check("TTY mode", ask(RIL_REQUEST_QUERY_TTY_MODE, NULL, 0) && !*(int *)result);
+    check("TTY on", ask(RIL_REQUEST_SET_TTY_MODE, &number, sizeof(number)) &&
+                    ask(RIL_REQUEST_QUERY_TTY_MODE, NULL, 0) && *(int *)result == 2);
+    check("TTY off", ask(RIL_REQUEST_SET_TTY_MODE, &off, sizeof(off)) &&
+                     ask(RIL_REQUEST_QUERY_TTY_MODE, NULL, 0) && !*(int *)result);
+    check("bad number", !ask(RIL_REQUEST_SET_NETWORK_SELECTION_MANUAL, "50x01", 5) &&
+                        error == RIL_E_INVALID_ARGUMENTS);
+    if (!has_data_network(0))
+        check("no cells", !ask(RIL_REQUEST_GET_NEIGHBORING_CELL_IDS, NULL, 0) &&
+                          error == RIL_E_OP_NOT_ALLOWED_BEFORE_REG_TO_NW);
+    /* without any network the modem says that it failed */
+    bool found = ask(RIL_REQUEST_QUERY_AVAILABLE_NETWORKS, NULL, 0);
+    printf("search: %s\n", found ? "networks above" : "nothing found");
+    ask(RIL_REQUEST_SET_NETWORK_SELECTION_AUTOMATIC, NULL, 0);
+    printf("automatic: error %d\n", error);
+}
+
 static void test_memory(void)
 {
     int available = 1;
@@ -472,6 +498,7 @@ int main(void)
     test_text();
     test_services();
     test_data();
+    test_networks();
     test_cell_messages();
     printf("%d failures\n", failures);
     return failures != 0;

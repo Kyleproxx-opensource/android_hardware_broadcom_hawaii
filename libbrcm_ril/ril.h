@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <telephony/ril.h>
 
+#include "../libcapi2/capi2.h"
+
 struct request {
     int number;
     const void *data; /* a copy; its type is in the table of ril.c */
@@ -27,7 +29,7 @@ void send_event(int number, const void *data, size_t size, int sim);
 typedef void (*request_handler)(const struct request *request);
 
 /* What waits long for the network has its own queue */
-enum queue_type { MAIN, SEND_SMS, CALLS, SERVICES, DATA, QUEUE_COUNT };
+enum queue_type { MAIN, SEND_SMS, CALLS, SERVICES, DATA, NETWORK, QUEUE_COUNT };
 
 /* Calls the handler with a copy of the data, after the requests that are waiting.
  * The request has no number and wants no answer. */
@@ -102,6 +104,19 @@ void on_3g_state(int sim, const void *content);
 
 bool has_data_network(int sim);
 
+enum { PLMN_TEXT_SIZE = 7 };
+void write_plmn(char out[PLMN_TEXT_SIZE], uint16_t mcc, uint8_t mnc);
+enum { NAME_MAX_BYTES = 60, NAME_TEXT_SIZE = NAME_MAX_BYTES / 2 * 3 + 1 };
+bool read_name(char out[NAME_TEXT_SIZE], const PLMN_NAME *name);
+void set_screen_state(const struct request *request);
+void set_location_updates(const struct request *request);
+
+/* search.c */
+void search_networks(const struct request *request);
+void select_automatically(const struct request *request);
+void select_manually(const struct request *request);
+void get_cells(const struct request *request);
+
 /* mode.c */
 void start_networks(bool is_restart);
 void allow_data(const struct request *request);
@@ -164,6 +179,8 @@ void start_tone(const struct request *request);
 void stop_tone(const struct request *request);
 void set_mute(const struct request *request);
 void get_mute(const struct request *request);
+void set_tty_mode(const struct request *request);
+void get_tty_mode(const struct request *request);
 void on_incoming_call(int sim, const void *content);
 void on_call_connected(int sim, const void *content);
 void on_call_progress(int sim, const void *content);

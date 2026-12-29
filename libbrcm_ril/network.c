@@ -170,6 +170,18 @@ static int get_rat(int sim)
     return rat;
 }
 
+/* Nothing changes: Android still wants the signal and the network when it is off */
+void set_screen_state(const struct request *request)
+{
+    answer(request, RIL_E_SUCCESS, NULL, 0);
+}
+
+/* The notifications come always */
+void set_location_updates(const struct request *request)
+{
+    answer(request, RIL_E_SUCCESS, NULL, 0);
+}
+
 void on_signal(int sim, const void *content)
 {
     const RxSignalInfo *info = content;
@@ -198,7 +210,7 @@ void get_signal_strength(const struct request *request)
 }
 
 /* Of the network: the modem has the digits in the order in which networks send them */
-static void write_plmn(char out[7], uint16_t mcc, uint8_t mnc)
+void write_plmn(char out[PLMN_TEXT_SIZE], uint16_t mcc, uint8_t mnc)
 {
     int digit1 = mcc >> 8 & 15, digit2 = mcc >> 12, digit3 = mcc & 15;
     int mnc3 = mcc >> 4 & 15; /* 15: the mobile network code has two digits */
@@ -208,15 +220,15 @@ static void write_plmn(char out[7], uint16_t mcc, uint8_t mnc)
                        (digit2 == 0 && country == 0x302)))
         mnc3 = 0;
     if (mnc3 == 15)
-        snprintf(out, 7, "%X%X%X%X%X", digit1, digit2, digit3, mnc & 15, mnc >> 4);
+        snprintf(out, PLMN_TEXT_SIZE, "%X%X%X%X%X", digit1, digit2, digit3, mnc & 15, mnc >> 4);
     else
-        snprintf(out, 7, "%X%X%X%X%X%X", digit1, digit2, digit3, mnc & 15, mnc >> 4, mnc3);
+        snprintf(out, PLMN_TEXT_SIZE, "%X%X%X%X%X%X", digit1, digit2, digit3, mnc & 15, mnc >> 4,
+                 mnc3);
 }
 
-enum { NAME_MAX_BYTES = 60, NAME_TEXT_SIZE = NAME_MAX_BYTES / 2 * 3 + 1 };
 
 /* In UTF-8; false: the network has not sent one */
-static bool read_name(char out[NAME_TEXT_SIZE], const PLMN_NAME *name)
+bool read_name(char out[NAME_TEXT_SIZE], const PLMN_NAME *name)
 {
     int size = name->name_size > NAME_MAX_BYTES ? NAME_MAX_BYTES : name->name_size, n = 0;
     if (name->alpha_CODING == 0) {
