@@ -127,6 +127,10 @@ void get_lock(const struct request *request)
     struct modem_question q;
     bool ok;
 
+    if (is_barring(request)) {
+        get_barring(request);
+        return;
+    }
     if (lock && !strcmp(lock, "SC")) {
         ok = MODEM_ASK(&q, request->sim, 0x405b, SimApi_IsPINRequired);
     } else if (lock && !strcmp(lock, "FD")) {
@@ -153,6 +157,10 @@ void set_lock(const struct request *request)
     struct modem_question q;
     CHVString pin;
 
+    if (is_barring(request)) {
+        set_barring(request);
+        return;
+    }
     if (!sc && !fd) {
         answer(request, RIL_E_REQUEST_NOT_SUPPORTED, NULL, 0);
         return;

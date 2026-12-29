@@ -51,6 +51,8 @@ static void on_complete(RIL_Token t, RIL_Errno e, void *data, size_t size)
 }
 
 static int event;
+static char ussd_type;
+static char ussd_text[700];
 static int first_event, first_number; /* since it was set to 0 */
 static uint8_t event_data[512];
 static size_t event_size;
@@ -58,6 +60,10 @@ static size_t event_size;
 static void on_event(int number, const void *data, size_t size, RIL_SOCKET_ID sim)
 {
     printf("  event %d, %zu bytes\n", number, size);
+    if (number == RIL_UNSOL_ON_USSD) {
+        ussd_type = ((const char *const *)data)[0][0];
+        snprintf(ussd_text, sizeof(ussd_text), "%s", ((const char *const *)data)[1]);
+    }
     event = number;
     if (!first_event) {
         first_event = number;
@@ -291,6 +297,85 @@ static void test_calls(void)
                                !is_emergency_number(0, "112,911"));
 }
 
+static void test_text(void)
+{
+    static const uint8_t hello[] = { 0xe8, 0x32, 0x9b, 0xfd, 0x06 };
+    static const uint8_t seven[] = { 0x31, 0xd9, 0x8c, 0x56, 0xb3, 0xdd, 0x1a }; /* 1234567, CR */
+    static const uint8_t euro[] = { 0x9b, 0x32 };
+    static const uint8_t wide[] = { 0x00, 0x41, 0x20, 0xac, 0xd8, 0x3d, 0xde, 0x00 };
+    uint8_t code[10];
+    char text[40];
+
+    check("write a code", write_7bit(code, 10, "*100#") == 5 && !memcmp(code, "*100#", 5));
+    check("write others", write_7bit(code, 10, "@\xe2\x82\xac") == 3 && !code[0] &&
+                          code[1] == 0x1b && code[2] == 0x65);
+    check("not possible", write_7bit(code, 10, "\xe0\xa4\x95") == -1 &&
+                          write_7bit(code, 4, "*100#") == -1 && write_7bit(code, 4, "\xff") == -1);
+    read_text(text, sizeof(text), 0x0f, hello, sizeof(hello));
+    check("read 7 bit", !strcmp(text, "hello"));
+    read_text(text, sizeof(text), 0x0f, seven, sizeof(seven));
+    check("without the filling", !strcmp(text, "1234567"));
+    read_text(text, sizeof(text), 0x0f, euro, sizeof(euro));
+    check("read the euro sign", !strcmp(text, "\xe2\x82\xac"));
+    read_text(text, sizeof(text), 0x48, wide, sizeof(wide));
+    check("read 16 bit", !strcmp(text, "A\xe2\x82\xac\xf0\x9f\x98\x80"));
+    read_text(text, 4, 0x48, wide, sizeof(wide));
+    check("only what fits", !strcmp(text, "A"));
+}
+
+/* Nothing is changed in the network, and no code is sent */
+static void test_services(void)
+{
+    static SS_SrvInd started = { .ss_Operation = 0x3c, .ss_SrvType = 10 };
+    static SS_SrvRel end = { .ss_Operation = 0x3b, .ss_SrvType = 11 };
+    static CC_NotifySsInd held = { .ss_NotifySs = { .include = 0x10, .ss_CallHold = 1 } };
+    int old[2], number = 1, none = 0, bad = 7;
+    char *password[] = { "AO", "1", "12", "1" }, *group[] = { "AB", "1", "1234", "1" };
+    char *change[] = { "AB", "1234", "abcd" };
+    RIL_CallForwardInfo forward = { .status = 2, .number = "123" };
+
+    check("own number setting", ask(RIL_REQUEST_GET_CLIR, NULL, 0) && result_size == 8);
+    memcpy(old, result, sizeof(old));
+    printf("  %d %d\n", old[0], old[1]);
+    check("hide it", ask(RIL_REQUEST_SET_CLIR, &number, sizeof(number)));
+    check("it is hidden", ask(RIL_REQUEST_GET_CLIR, NULL, 0) && *(int *)result == 1);
+    check("as before", ask(RIL_REQUEST_SET_CLIR, &old[0], sizeof(old[0])) &&
+                       ask(RIL_REQUEST_GET_CLIR, NULL, 0) && *(int *)result == old[0]);
+    check("refuse another", !ask(RIL_REQUEST_SET_CLIR, &bad, sizeof(bad)));
+    ask(RIL_REQUEST_QUERY_CALL_WAITING, &none, sizeof(none));
+    printf("  call waiting: error %d\n", error);
+    check("refuse a bad password", !ask(RIL_REQUEST_SET_FACILITY_LOCK, password, 16));
+    check("refuse to bar a group", !ask(RIL_REQUEST_SET_FACILITY_LOCK, group, 16));
+    check("refuse a bad new one", !ask(RIL_REQUEST_CHANGE_BARRING_PASSWORD, change, 12));
+    check("refuse a bad action", !ask(RIL_REQUEST_SET_CALL_FORWARD, &forward, sizeof(forward)));
+    check("the SIM lock still works", ask(RIL_REQUEST_QUERY_FACILITY_LOCK,
+                                          (char *[]) { "SC", "", "7" }, 12));
+    uint8_t notices = 0, now = 0;
+    modem_get_element(0, 0x107, &notices, 1);
+    check("notices", ask(RIL_REQUEST_SET_SUPP_SVC_NOTIFICATION, &number, sizeof(number)) &&
+                     modem_get_element(0, 0x107, &now, 1) && now == 1);
+    printf("  before: %d\n", notices);
+    modem_set_element(0, 0x107, &notices, 1);
+    check("refuse a bad code", !ask(RIL_REQUEST_SEND_USSD, "\xe0\xa4\x95", sizeof(char *)));
+
+    started.u.value_0xa = (SS_UssdInfo) { .dcs = 0x0f, .length = 5,
+                                            .data = { 0xe8, 0x32, 0x9b, 0xfd, 0x06 } };
+    ussd_type = 0;
+    on_modem_notification(0, 0xa26, 0, &end);
+    check("no session", !ussd_type);
+    on_modem_notification(0, 0xa27, 0, &started);
+    check("the network asks", ussd_type == '1' && !strcmp(ussd_text, "hello"));
+    on_modem_notification(0, 0xa26, 0, &end);
+    check("and ends it", ussd_type == '0' && !ussd_text[0]);
+    end.ss_SrvType = 12;
+    on_modem_notification(0, 0xa27, 0, &started);
+    on_modem_notification(0, 0xa26, 0, &end);
+    check("with an error", ussd_type == '4');
+    first_event = 0;
+    on_modem_notification(0, 0x352, 0, &held);
+    check("on hold", first_event == RIL_UNSOL_SUPP_SVC_NOTIFICATION && first_number == 1);
+}
+
 static void test_memory(void)
 {
     int available = 1;
@@ -315,6 +400,8 @@ int main(void)
     test_memory();
     test_received();
     test_calls();
+    test_text();
+    test_services();
     test_cell_messages();
     printf("%d failures\n", failures);
     return failures != 0;

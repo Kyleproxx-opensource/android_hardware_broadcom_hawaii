@@ -1,7 +1,7 @@
 LOCAL_PATH := $(call my-dir)
 
-ril_src := calls.c device.c emergency.c hex.c imei.c modem.c network.c pin.c radio.c ril.c sim.c \
-    sim_files.c sms.c
+ril_src := calls.c device.c emergency.c hex.c imei.c modem.c network.c pin.c radio.c ril.c \
+    services.c sim.c sim_files.c sms.c text.c ussd.c
 ril_cflags := -std=gnu99 -O2 -fvisibility=hidden -Wall -Wextra -Werror -Wno-unused-parameter \
     -Wno-gnu-zero-variadic-macro-arguments -DRIL_SHLIB -DANDROID_MULTI_SIM -DANDROID_SIM_COUNT_2
 ril_libs := libcapi2 librpc liblog libcutils libdl libcrypto

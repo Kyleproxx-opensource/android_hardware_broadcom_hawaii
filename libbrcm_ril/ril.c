@@ -33,7 +33,9 @@ static struct queue {
 } queues[SIM_COUNT_MAX][QUEUE_COUNT];
 
 /* What comes with a request */
-enum content { NOTHING, NUMBERS, STRING, STRINGS, SIM_IO, SMS_WRITE, CELL_MESSAGES, DIAL };
+enum content {
+    NOTHING, NUMBERS, STRING, STRINGS, SIM_IO, SMS_WRITE, CELL_MESSAGES, DIAL, FORWARDING
+};
 
 static const struct handler {
     int number;
@@ -67,15 +69,26 @@ static const struct handler {
     { RIL_REQUEST_RADIO_POWER, set_radio_power, NUMBERS, MAIN },
     { RIL_REQUEST_SIM_IO, sim_io, SIM_IO, MAIN },
     { RIL_REQUEST_DTMF, send_tone, STRING, CALLS },
+    { RIL_REQUEST_SEND_USSD, send_ussd, STRING, SERVICES },
+    { RIL_REQUEST_CANCEL_USSD, cancel_ussd, NOTHING, SERVICES },
+    { RIL_REQUEST_GET_CLIR, get_clir, NOTHING, SERVICES },
+    { RIL_REQUEST_SET_CLIR, set_clir, NUMBERS, SERVICES },
+    { RIL_REQUEST_QUERY_CALL_FORWARD_STATUS, get_forwarding, FORWARDING, SERVICES },
+    { RIL_REQUEST_SET_CALL_FORWARD, set_forwarding, FORWARDING, SERVICES },
+    { RIL_REQUEST_QUERY_CALL_WAITING, get_call_waiting, NUMBERS, SERVICES },
+    { RIL_REQUEST_SET_CALL_WAITING, set_call_waiting, NUMBERS, SERVICES },
     { RIL_REQUEST_SMS_ACKNOWLEDGE, acknowledge_sms, NUMBERS, MAIN },
     { RIL_REQUEST_GET_IMEI, get_imei, NOTHING, MAIN },
     { RIL_REQUEST_GET_IMEISV, get_imeisv, NOTHING, MAIN },
-    { RIL_REQUEST_QUERY_FACILITY_LOCK, get_lock, STRINGS, MAIN },
-    { RIL_REQUEST_SET_FACILITY_LOCK, set_lock, STRINGS, MAIN },
+    { RIL_REQUEST_QUERY_FACILITY_LOCK, get_lock, STRINGS, SERVICES },
+    { RIL_REQUEST_SET_FACILITY_LOCK, set_lock, STRINGS, SERVICES },
+    { RIL_REQUEST_CHANGE_BARRING_PASSWORD, change_barring_password, STRINGS, SERVICES },
     { RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE, get_selection_mode, NOTHING, MAIN },
     { RIL_REQUEST_ANSWER, answer_call, NOTHING, CALLS },
     { RIL_REQUEST_DTMF_START, start_tone, STRING, CALLS },
     { RIL_REQUEST_DTMF_STOP, stop_tone, NOTHING, CALLS },
+    { RIL_REQUEST_QUERY_CLIP, get_clip, NOTHING, SERVICES },
+    { RIL_REQUEST_SET_SUPP_SVC_NOTIFICATION, set_service_notices, NUMBERS, MAIN },
     { RIL_REQUEST_BASEBAND_VERSION, get_baseband_version, NOTHING, MAIN },
     { RIL_REQUEST_SEPARATE_CONNECTION, split_call, NUMBERS, CALLS },
     { RIL_REQUEST_SET_MUTE, set_mute, NUMBERS, MAIN },
@@ -147,6 +160,26 @@ void on_modem_notification(int sim, int id, int result, const void *content)
         break;
     case 0x2632:
         on_call_refused(sim);
+        on_service_refused(sim);
+        break;
+    case 0x352:
+        on_call_notice(sim, content);
+        break;
+    case 0x900:
+    case 0x901:
+    case 0x903:
+    case 0x904:
+        on_service_notice(sim, content);
+        break;
+    case 0xa25:
+        on_ussd_answer(sim, content);
+        break;
+    case 0xa26:
+        if (!on_ussd_end(sim, content))
+            on_service_answer(sim, content);
+        break;
+    case 0xa27:
+        on_ussd_started(sim, content);
         break;
     case 0x400:
         on_sms(sim, content);
@@ -249,6 +282,7 @@ static struct job *make_job(const struct request *request, enum content content)
     const RIL_SIM_IO_v6 *io = request->data;
     const RIL_SMS_WriteArgs *sms = request->data;
     const RIL_Dial *call = request->data;
+    const RIL_CallForwardInfo *forward = request->data;
     char *const *strings = request->data;
     size_t string_count = content == STRINGS ? request->size / sizeof(char *) : 0;
     size_t strings_size = 0;
@@ -261,6 +295,7 @@ static struct job *make_job(const struct request *request, enum content content)
     if ((content == SIM_IO && r.size < sizeof(*io)) ||
         (content == SMS_WRITE && r.size < sizeof(*sms)) ||
         (content == DIAL && r.size < sizeof(*call)) ||
+        (content == FORWARDING && r.size < sizeof(*forward)) ||
         (content == NUMBERS && r.size < sizeof(int)) || (content == STRING && !r.size))
         return NULL;
     if (content == CELL_MESSAGES)
@@ -274,6 +309,8 @@ static struct job *make_job(const struct request *request, enum content content)
         strings_size = string_size(sms->pdu) + string_size(sms->smsc);
     if (content == DIAL)
         strings_size = string_size(call->address);
+    if (content == FORWARDING)
+        strings_size = string_size(forward->number);
 
     struct job *job = make_plain_job(&r, strings_size);
     if (!job)
@@ -298,6 +335,8 @@ static struct job *make_job(const struct request *request, enum content content)
         copy->address = copy_string(&end, call->address);
         copy->uusInfo = NULL; /* not supported */
     }
+    if (content == FORWARDING)
+        ((RIL_CallForwardInfo *)job->data)->number = copy_string(&end, forward->number);
     return job;
 }
 

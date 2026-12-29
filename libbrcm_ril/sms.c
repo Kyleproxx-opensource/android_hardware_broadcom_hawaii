@@ -598,14 +598,6 @@ void activate_cell_messages(const struct request *request)
     answer_result(request, ok);
 }
 
-/* 3GPP TS 23.038 5 */
-static bool is_7bit(int coding)
-{
-    if (coding >> 6 == 1 || coding >> 4 == 9)
-        return !(coding & 0xc);
-    return coding != 0x11 && (coding >> 4 != 0xf || !(coding & 4));
-}
-
 /* The end of a page that is not full: 7 bit characters, all of them "carriage return" */
 static void fill_page(uint8_t *page, int used, int size)
 {
@@ -634,7 +626,7 @@ void on_cell_message(int sim, const void *content)
     pdu[4] = message->Dcs;
     pdu[5] = message->NoPage << 4 | (message->NbPages & 0xf);
     memcpy(&pdu[6], message->values, used);
-    if (is_7bit(message->Dcs))
+    if (get_alphabet(message->Dcs) == ALPHABET_7BIT)
         fill_page(&pdu[6], used, sizeof(message->values));
     ALOGI("sim %d: cell message 0x%x, page %d of %d", sim, message->MsgId, message->NoPage,
           message->NbPages);

@@ -27,7 +27,7 @@ void send_event(int number, const void *data, size_t size, int sim);
 typedef void (*request_handler)(const struct request *request);
 
 /* What waits long for the network has its own queue */
-enum queue_type { MAIN, SEND_SMS, CALLS, QUEUE_COUNT };
+enum queue_type { MAIN, SEND_SMS, CALLS, SERVICES, QUEUE_COUNT };
 
 /* Calls the handler with a copy of the data, after the requests that are waiting.
  * The request has no number and wants no answer. */
@@ -37,6 +37,37 @@ void run_later(int sim, enum queue_type queue, request_handler handler, const vo
 /* hex.c */
 int read_hex(const char *text, uint8_t *data, int size); /* -1: not good, or too long */
 void write_hex(char *text, const uint8_t *data, int size);
+
+/* text.c */
+enum alphabet { ALPHABET_7BIT, ALPHABET_8BIT, ALPHABET_UCS2 };
+enum alphabet get_alphabet(int coding); /* 3GPP TS 23.038 5 */
+int write_7bit(uint8_t *out, int size, const char *text); /* one in each byte; -1: not possible */
+void read_text(char *text, int text_size, int coding, const uint8_t *data, int size);
+
+/* services.c */
+void get_call_waiting(const struct request *request);
+void set_call_waiting(const struct request *request);
+void get_clip(const struct request *request);
+void get_clir(const struct request *request);
+void set_clir(const struct request *request);
+void get_forwarding(const struct request *request);
+void set_forwarding(const struct request *request);
+bool is_barring(const struct request *request);
+void get_barring(const struct request *request);
+void set_barring(const struct request *request);
+void change_barring_password(const struct request *request);
+void set_service_notices(const struct request *request);
+void on_service_answer(int sim, const void *content);
+void on_service_refused(int sim);
+void on_service_notice(int sim, const void *content);
+void on_call_notice(int sim, const void *content);
+
+/* ussd.c */
+void send_ussd(const struct request *request);
+void cancel_ussd(const struct request *request);
+void on_ussd_answer(int sim, const void *content);
+void on_ussd_started(int sim, const void *content);
+bool on_ussd_end(int sim, const void *content);
 
 /* device.c */
 void get_baseband_version(const struct request *request);
@@ -123,6 +154,7 @@ void on_call_progress(int sim, const void *content);
 void on_call_status(int sim, const void *content);
 void on_call_end(int sim, int result, const void *content);
 void on_call_refused(int sim);
+int get_call_type(int sim, int call); /* odd: received, -1: there is none */
 
 /* sms.c */
 void send_sms(const struct request *request);

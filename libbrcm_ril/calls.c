@@ -146,6 +146,12 @@ static int get_type(int sim, int call)
     return type;
 }
 
+int get_call_type(int sim, int call)
+{
+    int type = call >= 0 && call < NO_CALL ? get_type(sim, call) : TYPE_NONE;
+    return type == TYPE_NONE ? -1 : type;
+}
+
 static int get_calls(int sim, struct call *calls)
 {
     struct modem_question q;

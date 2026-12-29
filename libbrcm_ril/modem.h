@@ -92,6 +92,10 @@ REQUEST(SmsApi_StopMultiSmsTransferReq);
 REQUEST(SmsApi_StopReceivingCellBroadcastReq);
 REQUEST(SmsApi_WriteSMSPduToSIMSlotReq, uint8_t length, const uint8_t *pdu, int32_t status,
         uint16_t slot);
+REQUEST(SsApi_DataReq, const SsApi_DataReq *request);
+REQUEST(SsApi_SsReleaseReq, const SsApi_SrvReq *request);
+REQUEST(SsApi_SsSrvReq, const SsApi_SrvReq *request);
+REQUEST(SsApi_UssdSrvReq, const SsApi_UssdSrvReq *request);
 #undef REQUEST
 void CAPI2_SYSPARM_GetSWVersion(uint32_t transaction, uint8_t client_id);
 void CAPI2_SYS_SetFilteredEventMask(uint32_t transaction, uint8_t client_id,
