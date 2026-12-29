@@ -32,13 +32,6 @@ enum {
     CALL_ELEMENT_WIDEBAND = 6,
 };
 
-/* 0: one that may have mobile data, 1: only calls and messages */
-enum { SIM_WITH_DATA = 0, SIM_WITHOUT_DATA = 1 };
-enum { CLASS_WITH_DATA = 1, CLASS_WITHOUT_DATA = 3 };
-
-enum { NETWORK_GSM = 0, NETWORK_GSM_AND_UMTS = 2 };
-enum { BAND_ANY = 0 };
-
 enum { CARD_OFF = 0, CARD_ON = 2 };
 enum { CARD_RESULT_GOOD = 0, CARD_RESULT_RETRY = 2, CARD_RESULT_WAS_OFF = 3 };
 
@@ -57,15 +50,6 @@ static void set_radio_state(int sim, RIL_RadioState state)
     if (__atomic_exchange_n(&states[sim], state, __ATOMIC_SEQ_CST) != state)
         send_event(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0, sim);
 }
-
-#define TELL_AND_WAIT(sim, answer, function, ...) ({ \
-    struct modem_question q_; \
-    bool ok_ = MODEM_ASK_NOTIFICATION(&q_, sim, answer, function, ##__VA_ARGS__); \
-    modem_end(&q_); \
-    if (!ok_) \
-        ALOGE("sim %d: %s failed", sim, #function); \
-    ok_; \
-})
 
 static bool radio_off(int sim)
 {
@@ -102,17 +86,6 @@ static void set_elements(int sim)
 
     TELL(sim, 0x46fd, MsDbApi_SetElementEx, n, elements);
     free(elements);
-}
-
-/* Which SIM may have 3G and data: the modem can do both only for one */
-static void set_networks(void)
-{
-    TELL_AND_WAIT(SIM_WITHOUT_DATA, 0x219, NetRegApi_SetMSClass, CLASS_WITHOUT_DATA);
-    TELL_AND_WAIT(SIM_WITH_DATA, 0x219, NetRegApi_SetMSClass, CLASS_WITH_DATA);
-    TELL(SIM_WITH_DATA, 0x44ef, PdpApi_SetPDPNWIControlFlag, 1);
-    TELL(0, 0x46bd, PhoneCtrlApi_SetPagingStatus, 0);
-    TELL_AND_WAIT(0, 0x218, NetRegApi_SetSupportedRATandBand, NETWORK_GSM_AND_UMTS, BAND_ANY,
-                  NETWORK_GSM, BAND_ANY);
 }
 
 static void set_events(int sim)
@@ -187,6 +160,7 @@ void start_radio(void)
 
     if (property_get_bool(PROPERTY_STARTED, false)) {
         ALOGI("the modem has its settings");
+        start_networks(true);
         for (int sim = 0; sim < SIM_COUNT_MAX; sim++) {
             radio_off(sim);
             restart_card(sim);
@@ -194,7 +168,7 @@ void start_radio(void)
     } else {
         for (int sim = 0; sim < SIM_COUNT_MAX; sim++)
             set_elements(sim);
-        set_networks();
+        start_networks(false);
         for (int sim = 0; sim < SIM_COUNT_MAX; sim++) {
             TELL(sim, 0x42e5, SmsApi_SetSmsReadStatusChangeMode, 0);
             int32_t attach = 1; /* to the data network, without waiting for a connection */
@@ -229,6 +203,8 @@ void set_radio_power(const struct request *request)
     }
     bool ok = on ? TELL(sim, 0x4017, PhoneCtrlApi_ProcessPowerUpReq) : radio_off(sim);
 
+    if (!on)
+        forget_connections(sim);
     if (!on && is_shutting_down())
         switch_card(sim, CARD_OFF, 2);
     answer(request, ok ? RIL_E_SUCCESS : RIL_E_GENERIC_FAILURE, NULL, 0);

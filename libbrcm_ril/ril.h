@@ -27,7 +27,7 @@ void send_event(int number, const void *data, size_t size, int sim);
 typedef void (*request_handler)(const struct request *request);
 
 /* What waits long for the network has its own queue */
-enum queue_type { MAIN, SEND_SMS, CALLS, SERVICES, QUEUE_COUNT };
+enum queue_type { MAIN, SEND_SMS, CALLS, SERVICES, DATA, QUEUE_COUNT };
 
 /* Calls the handler with a copy of the data, after the requests that are waiting.
  * The request has no number and wants no answer. */
@@ -99,6 +99,22 @@ void on_signal(int sim, const void *content);
 void on_time(int sim, const void *content);
 void on_registration(int sim, bool data, const void *content);
 void on_3g_state(int sim, const void *content);
+
+bool has_data_network(int sim);
+
+/* mode.c */
+void start_networks(bool is_restart);
+void allow_data(const struct request *request);
+void set_network_type(const struct request *request);
+void get_network_type(const struct request *request);
+
+/* data.c */
+void connect_data(const struct request *request);
+void disconnect_data(const struct request *request);
+void get_connections(const struct request *request);
+void forget_connections(int sim);
+void on_disconnected(int sim, const void *content);
+void on_connection_wanted(int sim, const void *content);
 
 /* sim.c */
 void get_sim_status(const struct request *request);

@@ -302,3 +302,10 @@ void get_selection_mode(const struct request *request)
     else
         answer(request, RIL_E_GENERIC_FAILURE, NULL, 0);
 }
+
+bool has_data_network(int sim)
+{
+    MSRegStateInfo info;
+    return modem_get_element(sim, ELEMENT_REGISTRATION, &info, sizeof(info)) &&
+           is_registered(info.msRegState_4);
+}

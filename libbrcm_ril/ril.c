@@ -84,6 +84,12 @@ static const struct handler {
     { RIL_REQUEST_SET_FACILITY_LOCK, set_lock, STRINGS, SERVICES },
     { RIL_REQUEST_CHANGE_BARRING_PASSWORD, change_barring_password, STRINGS, SERVICES },
     { RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE, get_selection_mode, NOTHING, MAIN },
+    { RIL_REQUEST_SETUP_DATA_CALL, connect_data, STRINGS, DATA },
+    { RIL_REQUEST_DEACTIVATE_DATA_CALL, disconnect_data, STRINGS, DATA },
+    { RIL_REQUEST_DATA_CALL_LIST, get_connections, NOTHING, MAIN },
+    { RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, set_network_type, NUMBERS, DATA },
+    { RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE, get_network_type, NOTHING, DATA },
+    { RIL_REQUEST_ALLOW_DATA, allow_data, NUMBERS, DATA },
     { RIL_REQUEST_ANSWER, answer_call, NOTHING, CALLS },
     { RIL_REQUEST_DTMF_START, start_tone, STRING, CALLS },
     { RIL_REQUEST_DTMF_STOP, stop_tone, NOTHING, CALLS },
@@ -164,6 +170,12 @@ void on_modem_notification(int sim, int id, int result, const void *content)
         break;
     case 0x352:
         on_call_notice(sim, content);
+        break;
+    case 0x621:
+        on_disconnected(sim, content);
+        break;
+    case 0x638:
+        on_connection_wanted(sim, content);
         break;
     case 0x900:
     case 0x901:

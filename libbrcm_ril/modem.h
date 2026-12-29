@@ -46,6 +46,15 @@ REQUEST(NetRegApi_SetMSClass, uint8_t ms_class);
 REQUEST(NetRegApi_SetSupportedRATandBand, int32_t rat1, int32_t band1, int32_t rat2,
         int32_t band2);
 REQUEST(NetRegApi_SetTZUpdateMode, int32_t mode);
+REQUEST(PchExApi_BuildIpConfigOptions, const char *user, const char *password, int32_t login);
+REQUEST(PchExApi_GetDecodedProtConfig, uint8_t number);
+REQUEST(PchExApi_SendPDPActivateReq, uint8_t number, int32_t reason, const PCHProtConfig *options);
+REQUEST(PchExApi_SendPDPDeactivateReq, uint8_t number);
+REQUEST(PdpApi_RejectNWIPDPActivation, const PCHPDPAddress *address, int32_t cause,
+        const PCHAPN *apn);
+REQUEST(PdpApi_SetPDPContext, uint8_t number, uint8_t parameters, const uint8_t *type,
+        const uint8_t *apn, const uint8_t *address, uint8_t data_compression,
+        uint8_t header_compression);
 REQUEST(PdpApi_SetPDPNWIControlFlag, uint8_t flag);
 REQUEST(PhoneCtrlApi_GetRxSignalInfo);
 REQUEST(PhoneCtrlApi_GetSystemState);
@@ -141,6 +150,16 @@ void modem_forget(struct modem_question *question); /* no answer is wanted */
     ok_; \
 })
 
+/* For a function whose answer comes as a notification */
+#define TELL_AND_WAIT(sim, answer, function, ...) ({ \
+    struct modem_question q_; \
+    bool ok_ = MODEM_ASK_NOTIFICATION(&q_, sim, answer, function, ##__VA_ARGS__); \
+    modem_end(&q_); \
+    if (!ok_) \
+        ALOGE("sim %d: %s failed", sim, #function); \
+    ok_; \
+})
+
 /* Does not wait: everything that follows comes as a notification */
 #define MODEM_START(sim, function, ...) ({ \
     struct modem_question q_; \
@@ -152,6 +171,7 @@ void modem_forget(struct modem_question *question); /* no answer is wanted */
 /* The same for functions whose real answer comes later, as a notification */
 #define MODEM_ASK_NOTIFICATION(question, sim, answer, function, ...) \
     (modem_begin(question, sim, answer), (question)->notification = true, \
+     (question)->timeout = 180, /* it may finish a search for networks first */ \
      CAPI2_##function(&(question)->client, ##__VA_ARGS__), modem_wait(question))
 
 /* Reads a setting or state of the modem, size bytes */

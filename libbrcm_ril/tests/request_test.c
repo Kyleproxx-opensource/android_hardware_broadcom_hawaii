@@ -6,6 +6,8 @@
  * after rild has started the modem, and stop rild before. It sends nothing to
  * the network. The message that it writes to the SIM card is deleted again.
  */
+#include "../data.c" /* for its inner parts */
+
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +20,7 @@
 const RIL_RadioFunctions *open_RIL_Init(const struct RIL_Env *e, int argc, char **argv);
 
 static const RIL_RadioFunctions *functions;
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static bool done;
 static RIL_Errno error;
@@ -29,7 +31,7 @@ static int failures;
 
 static void on_complete(RIL_Token t, RIL_Errno e, void *data, size_t size)
 {
-    pthread_mutex_lock(&lock);
+    pthread_mutex_lock(&test_lock);
     memset(result, 0, sizeof(result));
     result_text[0] = 0;
     error = e;
@@ -47,10 +49,10 @@ static void on_complete(RIL_Token t, RIL_Errno e, void *data, size_t size)
     }
     done = true;
     pthread_cond_signal(&changed);
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&test_lock);
 }
 
-static int event;
+static int event, test_sim;
 static char ussd_type;
 static char ussd_text[700];
 static int first_event, first_number; /* since it was set to 0 */
@@ -82,15 +84,16 @@ static bool ask(int number, const void *data, size_t size)
 {
     struct timespec end;
     clock_gettime(CLOCK_REALTIME, &end);
-    end.tv_sec += 90;
+    end.tv_sec += 400;
     done = false;
     error = RIL_E_GENERIC_FAILURE;
-    functions->onRequest(number, (void *)data, size, &number, RIL_SOCKET_1);
-    pthread_mutex_lock(&lock);
+    functions->onRequest(number, (void *)data, size, &number,
+                         test_sim ? RIL_SOCKET_2 : RIL_SOCKET_1);
+    pthread_mutex_lock(&test_lock);
     int failed = 0;
     while (!done && !failed)
-        failed = pthread_cond_timedwait(&changed, &lock, &end);
-    pthread_mutex_unlock(&lock);
+        failed = pthread_cond_timedwait(&changed, &test_lock, &end);
+    pthread_mutex_unlock(&test_lock);
     if (!done) {
         printf("request %d: no answer\n", number);
         exit(1);
@@ -376,6 +379,62 @@ static void test_services(void)
     check("on hold", first_event == RIL_UNSOL_SUPP_SVC_NOTIFICATION && first_number == 1);
 }
 
+/* No connection is made */
+static void test_data(void)
+{
+    char *settings[] = { "1", "0", "test", "", "", "0", "IP", NULL };
+    char *number[] = { "8", "0" };
+    int type, gsm = PREF_NET_TYPE_GSM_ONLY, on = 1;
+    char command[100];
+    static const PCHPDPAddressIE both = { .data = { 22, 1, 0x8d, 10, 1, 2, 3, 0xfe, 0x80, 0, 0, 0,
+                                                    0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 } };
+    static const PCHPDPAddressIE unknown = { .data = { 2, 1, 0x99 } };
+    static const PCHDNSAddr none, server = { .data = { 10, 0, 0, 53 } };
+    struct connection *c;
+
+    check("no connections", ask(RIL_REQUEST_DATA_CALL_LIST, NULL, 0) && !result_size);
+    if (!has_data_network(0))
+        check("no network", !ask(RIL_REQUEST_SETUP_DATA_CALL, settings, sizeof(settings)) &&
+                            error == RIL_E_OP_NOT_ALLOWED_BEFORE_REG_TO_NW);
+    check("nothing to end", ask(RIL_REQUEST_DEACTIVATE_DATA_CALL, number, sizeof(number)));
+    check("network type", ask(RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE, NULL, 0));
+    type = *(int *)result;
+    check("only 2G", ask(RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, &gsm, sizeof(gsm)) &&
+                     ask(RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE, NULL, 0) &&
+                     *(int *)result == gsm);
+    check("as before", ask(RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, &type, sizeof(type)));
+    check("data allowed", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)));
+    test_sim = 1;
+    check("data for the other SIM", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)));
+    test_sim = 0;
+    check("and back", ask(RIL_REQUEST_ALLOW_DATA, &on, sizeof(on)));
+
+    check("causes", convert_cause(75) == 27 && convert_cause(77) == 29 &&
+                    convert_cause(106) == 8 && convert_cause(1) == PDP_FAIL_ERROR_UNSPECIFIED);
+    c = new_connection(0);
+    check("unknown address", c && !read_addresses(c, &unknown));
+    check("addresses", c && read_addresses(c, &both) &&
+                       !strcmp(c->addresses, "10.1.2.3 fe80::102:304:506:708") &&
+                       !strcmp(c->gateways, "10.1.2.1 fe80::102:304:506:708"));
+    add_server(c->servers, sizeof(c->servers), AF_INET, &none, &server);
+    add_server(c->servers, sizeof(c->servers), AF_INET, &none, &none);
+    add_server(c->servers, sizeof(c->servers), AF_INET, &server, &none);
+    check("name servers", !strcmp(c->servers, "10.0.0.53 10.0.0.53"));
+    c->active = interface_up(c);
+    check("interface", c->active);
+    snprintf(command, sizeof(command), "ip addr show %s", c->name);
+    fflush(stdout);
+    system(command);
+    check("in the list", ask(RIL_REQUEST_DATA_CALL_LIST, NULL, 0) &&
+                         result_size == sizeof(RIL_Data_Call_Response_v11));
+    GPRSDeactInd ended = { .cid = 8, .cause = 36 };
+    first_event = 0;
+    on_modem_notification(0, 0x621, 0, &ended);
+    check("the network ends it", first_event == RIL_UNSOL_DATA_CALL_LIST_CHANGED &&
+                                 !connections[0].used);
+    system(command);
+}
+
 static void test_memory(void)
 {
     int available = 1;
@@ -402,6 +461,7 @@ int main(void)
     test_calls();
     test_text();
     test_services();
+    test_data();
     test_cell_messages();
     printf("%d failures\n", failures);
     return failures != 0;
