@@ -2,4 +2,14 @@
 # Copyright (C) 2026 The LineageOS Project
 # SPDX-License-Identifier: Apache-2.0
 #
-include $(call all-subdir-makefiles)
+LOCAL_PATH := $(call my-dir)
+
+include $(CLEAR_VARS)
+LOCAL_SRC_FILES := H264Syntax.cpp H264Hw.cpp H264Decoder.cpp
+LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
+LOCAL_CLANG := true
+LOCAL_MODULE := libhawaii_h264dec
+LOCAL_MODULE_TAGS := optional
+include $(BUILD_STATIC_LIBRARY)
+
+include $(call all-makefiles-under,$(LOCAL_PATH))
