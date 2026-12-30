@@ -101,6 +101,10 @@ static bool computeLayout(uint32_t w, uint32_t h, int format, uint32_t usage, La
     return true;
 }
 
+static bool isYuv(int format) {
+    return format == HAL_PIXEL_FORMAT_YCbCr_422_I || format == HAL_PIXEL_FORMAT_YV12;
+}
+
 static int gralloc_alloc(alloc_device_t *dev, int w, int h, int format, int usage_,
         buffer_handle_t *pHandle, int *pStride) {
     if (!dev || !pHandle || !pStride)
@@ -114,6 +118,11 @@ static int gralloc_alloc(alloc_device_t *dev, int w, int h, int format, int usag
     if (usage & USAGE_VIDEO_ENCODER)
         usage &= ~GRALLOC_USAGE_PRIVATE_MASK
                 | (usage & GRALLOC_USAGE_HW_CAMERA_WRITE ? USAGE_ALIGN_16 : 0);
+
+    /* the owner of a window asks for a single image, but may not know that the CPU will read it */
+    if ((usage & USAGE_SINGLE_IMAGE) && (usage & GRALLOC_USAGE_SW_READ_MASK) && !isYuv(format)
+            && (usage & GRALLOC_USAGE_HW_RENDER))
+        usage &= ~USAGE_SINGLE_IMAGE;
 
     Layout l;
     if (!computeLayout(w, h, format, usage, &l))
@@ -241,10 +250,6 @@ static int gralloc_unlock(gralloc_module_t const *, buffer_handle_t handle) {
 
 /* ---- entry points used by the hwcomposer, camera, GLES and OMX blobs ---- */
 
-static bool isYuv(int format) {
-    return format == HAL_PIXEL_FORMAT_YCbCr_422_I || format == HAL_PIXEL_FORMAT_YV12;
-}
-
 /* HAL pixel format to libuip image format */
 static uint32_t uipFormat(int format, uint32_t usage) {
     switch (format) {
@@ -307,15 +312,20 @@ static int process(private_handle_t *h, HwComposer *composer, HwImgBuf *src, HwI
     return err;
 }
 
-/* Converts the CPU visible image to the RGB image used by the GPU. */
-static void convertToRgb(private_handle_t *h) {
+static HwComposer *getComposer() {
     private_module_t *m = &HAL_MODULE_INFO_SYM;
     if (!m->composer)
         m->composer = getV3DComposer();
-    if (!m->composer) {
+    if (!m->composer)
         ALOGE("getV3DComposer failed");
+    return m->composer;
+}
+
+/* Converts the CPU visible image to the RGB image used by the GPU. */
+static void convertToRgb(private_handle_t *h) {
+    HwComposer *composer = getComposer();
+    if (!composer)
         return;
-    }
 
     HwImgBuf *src = HwImgBuf::create(0, 0, 0, 0, 0);
     HwImgBuf *dst = HwImgBuf::create(0, 0, 0, 0, 0);
@@ -338,7 +348,7 @@ static void convertToRgb(private_handle_t *h) {
     dst->setFormat(uipFormat(isYuv(h->format) ? HAL_PIXEL_FORMAT_RGBA_8888 : h->format,
             h->usage), 2, 3);
 
-    process(h, m->composer, src, dst, op);
+    process(h, composer, src, dst, op);
     if (tiled)
         mm_sync(h->mm);
 
@@ -392,11 +402,56 @@ static void getRgbBuffer(private_handle_t *h, mm_context *waiter, uint32_t *phys
     dumpRgb(h);
 }
 
+/* After the GPU drew: gives the same to the CPU and the encoder, whose image is in rows and not in
+ * tiles. */
+static void convertToImg(private_handle_t *h) {
+    HwComposer *composer = getComposer();
+    if (!composer)
+        return;
+    HwImgBuf *src = HwImgBuf::create(0, 0, 0, 0, 0);
+    HwImgBuf *dst = HwImgBuf::create(0, 0, 0, 0, 0);
+    HwImgOp *op = HwImgOp::create();
+    op->setRect(0, 0, h->rgb_stride, h->rgb_vstride);
+    HwMemHandle *srcMem = new WrapMemHandle(h->rgb_phys, h->rgb_virt, h->rgb_size);
+    HwMemHandle *dstMem = new WrapMemHandle(h->img_phys, h->img_virt, h->img_size);
+    src->setMemHandle(srcMem);
+    dst->setMemHandle(dstMem);
+    src->setGeometry(h->rgb_stride, h->rgb_vstride);
+    dst->setGeometry(h->img_stride, h->img_vstride);
+    src->setFormat(uipFormat(h->format, h->usage), 2, 3);
+    dst->setFormat(uipFormat(h->format, h->usage), 1, 3);
+    if (process(h, composer, src, dst, op))
+        ALOGE("cannot convert the image for the CPU");
+    delete src;
+    delete dst;
+    delete op;
+    srcMem->release();
+    dstMem->release();
+}
+
 static void bufferWritten(private_handle_t *h, mm_context *writer) {
     if (writer)
         mm_write(h->mm, writer, NULL, 0, 0, 0, NULL);
     if (h->ion)
         ion_buffer_update(h->ion->handle);
+}
+
+/* The same, by the GPU and thus in the RGB image */
+static void rgbWritten(private_handle_t *h, mm_context *writer) {
+    const bool twoImages = (h->usage & (GRALLOC_USAGE_SW_READ_MASK | USAGE_VIDEO_ENCODER))
+            && !isYuv(h->format)
+            && !(h->usage & USAGE_SINGLE_IMAGE);
+    if (!twoImages) {
+        bufferWritten(h, writer);
+        return;
+    }
+    if (writer)
+        mm_write(h->mm, writer, NULL, 0, 0, 0, NULL);
+    convertToImg(h);
+    if (h->ion) {       /* others may convert it back, but not we: both images are the same now */
+        ion_buffer_update(h->ion->handle);
+        ion_get_buffer_update(h->ion->handle, &h->update_count);
+    }
 }
 
 static void getDisplaySize(uint32_t *xres, uint32_t *yres) {
@@ -480,7 +535,9 @@ static void renderRgb(private_handle_t *h, mm_context *waiter, HwImgBuf **img) {
     HwMemHandle *srcMem = new WrapMemHandle(h->img_phys, h->img_virt, h->img_size);
     src->setMemHandle(srcMem);
     src->setGeometry(h->img_stride, h->img_vstride);
-    src->setFormat(uipFormat(h->format, h->usage), 1, 3);
+    /* the ISP does not know RGBX, but neither does it look at alpha */
+    src->setFormat(uipFormat(h->format == HAL_PIXEL_FORMAT_RGBX_8888 ? HAL_PIXEL_FORMAT_RGBA_8888
+            : h->format, h->usage), 1, 3);
     src->setCrop(h->width, h->height);
     HwImgOp *op = HwImgOp::create();
     op->setRect(0, 0, h->width, h->height);
@@ -585,4 +642,5 @@ private_module_t HAL_MODULE_INFO_SYM = {
     .renderRgb = renderRgb,
     .device = NULL,
     .composer = NULL,
+    .rgbWritten = rgbWritten,
 };

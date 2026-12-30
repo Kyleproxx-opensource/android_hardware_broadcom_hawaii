@@ -73,11 +73,14 @@ struct private_module_t {
 
     alloc_device_t *device;
     HwComposer *composer;
+
+    /* like bufferWritten, after the GPU drew to the RGB image */
+    void (*rgbWritten)(private_handle_t *h, mm_context *writer);
 };
 
 static_assert(offsetof(private_handle_t, usage) == 0x38, "handle ABI");
 static_assert(sizeof(private_handle_t) == 0x7c, "handle ABI");
 static_assert(offsetof(private_module_t, getRgbInfo) == 0xb0, "module ABI");
-static_assert(sizeof(private_module_t) == 0xd8, "module ABI");
+static_assert(offsetof(private_module_t, rgbWritten) == 0xd8, "module ABI");
 
 #endif
