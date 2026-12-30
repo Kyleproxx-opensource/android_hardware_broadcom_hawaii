@@ -6,18 +6,8 @@ ril_cflags := -std=gnu99 -O2 -fvisibility=hidden -Wall -Wextra -Werror -Wno-unus
     -Wno-gnu-zero-variadic-macro-arguments -DRIL_SHLIB -DANDROID_MULTI_SIM -DANDROID_SIM_COUNT_2
 ril_libs := libcapi2 librpc liblog libcutils libnetutils libdl libcrypto
 
-# For development, see tests/compare.c
 include $(CLEAR_VARS)
-LOCAL_MODULE := libbrcm_ril_compare
-LOCAL_MODULE_TAGS := optional
-LOCAL_SRC_FILES := $(ril_src) tests/compare.c
-LOCAL_C_INCLUDES := hardware/ril/include
-LOCAL_SHARED_LIBRARIES := $(ril_libs)
-LOCAL_CFLAGS := $(ril_cflags) -DRIL_INIT=open_RIL_Init
-include $(BUILD_SHARED_LIBRARY)
-
-include $(CLEAR_VARS)
-LOCAL_MODULE := libbrcm_ril_open
+LOCAL_MODULE := libbrcm_ril
 LOCAL_MODULE_TAGS := optional
 LOCAL_SRC_FILES := $(ril_src)
 LOCAL_C_INCLUDES := hardware/ril/include
@@ -25,19 +15,7 @@ LOCAL_SHARED_LIBRARIES := $(ril_libs)
 LOCAL_CFLAGS := $(ril_cflags)
 include $(BUILD_SHARED_LIBRARY)
 
-# Android's own libril, for libbrcm_ril_open
-include $(CLEAR_VARS)
-LOCAL_MODULE := libril_open
-LOCAL_MODULE_TAGS := optional
-LOCAL_SRC_FILES := $(addprefix ../../../../hardware/ril/libril/, \
-    ril.cpp ril_event.cpp RilSocket.cpp RilSapSocket.cpp)
-LOCAL_SHARED_LIBRARIES := liblog libutils libbinder libcutils libhardware_legacy librilutils
-LOCAL_STATIC_LIBRARIES := libprotobuf-c-nano-enable_malloc
-LOCAL_CFLAGS := -DANDROID_MULTI_SIM -DANDROID_SIM_COUNT_2
-LOCAL_C_INCLUDES := external/nanopb-c hardware/ril/include hardware/ril/libril
-LOCAL_CLANG := true
-include $(BUILD_SHARED_LIBRARY)
-
+# For development
 include $(CLEAR_VARS)
 LOCAL_MODULE := libbrcm_ril_imei_test
 LOCAL_MODULE_TAGS := optional

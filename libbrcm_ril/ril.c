@@ -434,7 +434,7 @@ static const char *get_version(void)
     return "hawaii";
 }
 
-#ifndef RIL_INIT /* tests/compare.c has its own RIL_Init, and the vendor's library does the start */
+#ifndef RIL_INIT /* tests/request_test.c starts the modem itself */
 #define RIL_INIT RIL_Init
 #define RIL_START 1
 #else
