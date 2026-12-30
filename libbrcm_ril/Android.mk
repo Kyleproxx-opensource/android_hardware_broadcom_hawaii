@@ -50,7 +50,7 @@ include $(BUILD_EXECUTABLE)
 include $(CLEAR_VARS)
 LOCAL_MODULE := libbrcm_ril_request_test
 LOCAL_MODULE_TAGS := optional
-LOCAL_SRC_FILES := $(filter-out data.c toolkit.c,$(ril_src)) tests/request_test.c
+LOCAL_SRC_FILES := $(filter-out data.c sim_files.c toolkit.c,$(ril_src)) tests/request_test.c
 LOCAL_C_INCLUDES := hardware/ril/include
 LOCAL_SHARED_LIBRARIES := $(ril_libs)
 LOCAL_CFLAGS := $(ril_cflags) -DRIL_INIT=open_RIL_Init

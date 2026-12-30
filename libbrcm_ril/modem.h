@@ -53,6 +53,9 @@ REQUEST(NetRegApi_SetMSClass, uint8_t ms_class);
 REQUEST(NetRegApi_SetSupportedRATandBand, int32_t rat1, int32_t band1, int32_t rat2,
         int32_t band2);
 REQUEST(NetRegApi_SetTZUpdateMode, int32_t mode);
+REQUEST(PbkApi_SendWriteEntryReq, int32_t list, uint8_t is_fax, uint16_t index,
+        uint8_t number_type, const char *number, int32_t name_coding, uint8_t name_size,
+        const uint8_t *name);
 REQUEST(PchExApi_BuildIpConfigOptions, const char *user, const char *password, int32_t login);
 REQUEST(PchExApi_GetDecodedProtConfig, uint8_t number);
 REQUEST(PchExApi_SendPDPActivateReq, uint8_t number, int32_t reason, const PCHProtConfig *options);

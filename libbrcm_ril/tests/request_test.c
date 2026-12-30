@@ -12,6 +12,8 @@
 #define lock toolkit_lock
 #include "../toolkit.c"
 #undef lock
+#undef LOG_TAG
+#include "../sim_files.c"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -507,6 +509,30 @@ static void test_toolkit(void)
                                  sizeof(yes)));
 }
 
+/* Nothing is written: that needs the PIN2 */
+static void test_fixed_numbers(void)
+{
+    static const char text[] = "4F70656EFFFF069121436587F9FFFFFFFFFFFFFF";
+    static const char unicode[] = "8001200042FF069121436587F9FFFFFFFFFFFFFF";
+    uint8_t data[DATA_MAX];
+    struct entry e;
+    RIL_SIM_IO_v6 io = { .command = COMMAND_UPDATE_RECORD, .fileid = FILE_FIXED_NUMBERS,
+                         .path = "3F007F20", .p1 = 1, .p2 = 4, .p3 = 20, .data = (char *)text };
+    int size = read_hex(text, data, sizeof(data));
+
+    check("allowed number", read_entry(&e, data, size) && !strcmp(e.number, "+123456789") &&
+                            e.type == 0x91 && !e.coding && e.name_size == 4 &&
+                            !memcmp(e.name, "Open", 4));
+    size = read_hex(unicode, data, sizeof(data));
+    check("other letters", read_entry(&e, data, size) && e.coding == NAME_UCS2 &&
+                           e.name_size == 4 && !memcmp(e.name, "\x01\x20\x00\x42", 4));
+    memset(data, 0xff, sizeof(data));
+    check("deleted", read_entry(&e, data, 20) && !e.number[0] && !e.name_size);
+    data[6] = 12;
+    check("too long", !read_entry(&e, data, 20));
+    check("no PIN2", !ask(RIL_REQUEST_SIM_IO, &io, sizeof(io)) && error == RIL_E_SIM_PIN2);
+}
+
 static void test_networks(void)
 {
     int number = 2, off = 0;
@@ -556,6 +582,7 @@ int main(void)
     test_services();
     test_data();
     test_toolkit();
+    test_fixed_numbers();
     test_networks();
     test_cell_messages();
     printf("%d failures\n", failures);

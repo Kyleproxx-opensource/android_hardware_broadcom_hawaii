@@ -178,6 +178,100 @@ int get_sim_record_size(int sim, int file, int directory, int *count)
     return size;
 }
 
+/*
+ * The allowed numbers. The modem has a copy of them, so it must write them itself.
+ */
+
+enum { NUMBER_PART = 14, NUMBER_BYTES = 10, INTERNATIONAL = 1, UNUSED = 0xff };
+enum { NAME_7BIT = 0, NAME_UCS2 = 0x80 }; /* also the first byte of such a name */
+enum { LIST_FIXED_NUMBERS = 1 };
+
+struct entry {
+    int type; /* of the number */
+    char number[2 * NUMBER_BYTES + 2];
+    int coding, name_size;
+    uint8_t name[DATA_MAX + 1];
+};
+
+/* A record of TS 31.102 4.2.24: the name, then 14 bytes for the number */
+static bool read_entry(struct entry *entry, const uint8_t *data, int size)
+{
+    const uint8_t *number = &data[size - NUMBER_PART];
+    int max = size - NUMBER_PART, length = 0;
+
+    memset(entry, 0, sizeof(*entry));
+    entry->type = 0x81;
+    if (max < 0)
+        return false;
+    int used = 0;
+    while (used < size && data[used] == UNUSED)
+        used++;
+    if (used == size)
+        return true; /* it is deleted */
+
+    if (number[0] < 2 || number[0] > 1 + NUMBER_BYTES)
+        return false;
+    entry->type = number[1];
+    if ((entry->type >> 4 & 7) == INTERNATIONAL)
+        entry->number[length++] = '+';
+    for (int i = 0; i < 2 * (number[0] - 1); i++) {
+        int digit = i % 2 ? number[2 + i / 2] >> 4 : number[2 + i / 2] & 15;
+        if (digit == 15)
+            break;
+        if (digit > 13) /* not used */
+            return false;
+        entry->number[length++] = "0123456789*#p?"[digit];
+    }
+    if (entry->number[0] == '+' && (entry->number[1] == '*' || entry->number[1] == '#'))
+        return false;
+
+    if (max && data[0] == NAME_UCS2) {
+        entry->coding = NAME_UCS2;
+        for (int i = 1; i + 1 < max && (data[i] != UNUSED || data[i + 1] != UNUSED); i += 2) {
+            entry->name[entry->name_size++] = data[i];
+            entry->name[entry->name_size++] = data[i + 1];
+        }
+    } else {
+        while (entry->name_size < max && data[entry->name_size] != UNUSED) {
+            entry->name[entry->name_size] = data[entry->name_size];
+            entry->name_size++;
+        }
+    }
+    return length > 0;
+}
+
+static void write_fixed_number(const struct request *request, const RIL_SIM_IO_v6 *io,
+                               const uint8_t *data, int size)
+{
+    enum { RECORD_WITH_NUMBER = 4 };
+    struct entry entry;
+    struct modem_question q;
+    const PBK_WRITE_ENTRY_RSP *result;
+    char text[] = "";
+    RIL_SIM_IO_Response response = { .sw1 = 0x90, .simResponse = text };
+
+    if (size != io->p3 || io->p2 != RECORD_WITH_NUMBER || io->p1 < 1 ||
+        !read_entry(&entry, data, size)) {
+        answer(request, RIL_E_INVALID_ARGUMENTS, NULL, 0);
+        return;
+    }
+    if (!io->pin2 || !io->pin2[0]) {
+        answer(request, RIL_E_SIM_PIN2, NULL, 0);
+        return;
+    }
+    RIL_Errno error = verify_pin2(request->sim, io->pin2);
+    if (error) {
+        answer(request, error, NULL, 0);
+        return;
+    }
+    bool ok = MODEM_ASK(&q, request->sim, 0x509, PbkApi_SendWriteEntryReq, LIST_FIXED_NUMBERS, 0,
+                        io->p1 - 1, entry.type, entry.number[0] ? entry.number : NULL,
+                        entry.coding, entry.name_size, entry.name_size ? entry.name : NULL) &&
+              (result = q.data) && !result->pbk_WRITE_RESULT;
+    modem_end(&q);
+    answer(request, ok ? RIL_E_SUCCESS : RIL_E_GENERIC_FAILURE, &response, sizeof(response));
+}
+
 void sim_io(const struct request *request)
 {
     const RIL_SIM_IO_v6 *io = request->data;
@@ -185,13 +279,13 @@ void sim_io(const struct request *request)
     struct place place;
     uint8_t data[DATA_MAX] = { 0 };
 
-    if (!find_place(&place, sim, io) || read_hex(io->data, data, sizeof(data)) < 0) {
+    int size = read_hex(io->data, data, sizeof(data));
+    if (!find_place(&place, sim, io) || size < 0) {
         answer(request, RIL_E_GENERIC_FAILURE, NULL, 0);
         return;
     }
-    /* The modem has a copy of the allowed numbers, which this would not change */
     if (io->fileid == FILE_FIXED_NUMBERS && io->command == COMMAND_UPDATE_RECORD) {
-        answer(request, RIL_E_REQUEST_NOT_SUPPORTED, NULL, 0);
+        write_fixed_number(request, io, data, size);
         return;
     }
     if (io->pin2 && io->pin2[0]) {
