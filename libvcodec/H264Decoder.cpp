@@ -602,7 +602,7 @@ void H264Decoder::endPicture()
                   mField->frameNum == h.frameNum && (mField->slot >= 0 || !h.nalRefIdc);
     if (!second)
         closeField();
-    if (h.idr || !mSps.valid) {
+    if (h.idr || !mSps.valid || !mSps.sameSize(mSpss[h.sps])) {
         if (!activate(mSpss[h.sps])) {
             ++mErrors;
             return;
@@ -647,17 +647,21 @@ void H264Decoder::endPicture()
 
     mHw.beginPicture(cur->hw.get(), cur->poc, h.nalRefIdc, refs);
     int32_t poc = h.field ? cur->poc[h.bottom] : std::min(cur->poc[0], cur->poc[1]);
+    uint32_t allMbs = mSps.mbWidth * mSps.mbHeight >> (h.field || h.mbaff);
     for (size_t i = 0; i < slices.size(); ++i) {
         const Slice &s = slices[i];
+        if (s.header.sps != h.sps || s.header.mbaff != h.mbaff) {
+            ++mErrors;
+            continue;
+        }
         HwSlice hs;
         hs.header = &s.header;
         hs.pps = &mPpss[s.header.pps];
         hs.sps = &mSps;
         hs.nal = &s.nal;
         hs.last = i + 1 == slices.size();
-        hs.endMb = hs.last ? mSps.mbWidth * mSps.mbHeight >> (h.field || h.mbaff) :
-                             slices[i + 1].header.firstMb;
-        if (hs.endMb <= s.header.firstMb) {
+        hs.endMb = hs.last ? allMbs : std::min(allMbs, slices[i + 1].header.firstMb);
+        if (hs.endMb <= s.header.firstMb || s.header.firstMb >= allMbs) {
             ++mErrors;
             continue;
         }
