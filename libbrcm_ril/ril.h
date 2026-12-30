@@ -192,6 +192,9 @@ bool make_room(int sim, bool hold, bool end);
 void make_sim_call(int sim, const char *number);
 int get_call_type(int sim, int call); /* odd: received, -1: there is none */
 
+/* gps.c */
+void start_gps(const char *directory);
+
 /* toolkit.c */
 void on_toolkit_ready(const struct request *request);
 void send_terminal_response(const struct request *request);

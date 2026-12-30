@@ -444,8 +444,10 @@ static const char *get_version(void)
 /* Requests wait until the modem is ready */
 static void *start(void *arg)
 {
-    if (RIL_START)
+    if (RIL_START) {
         start_radio();
+        start_gps("/data/gps");
+    }
     for (int i = 0; i < SIM_COUNT_MAX * QUEUE_COUNT; i++) {
         pthread_t thread;
         if (pthread_create(&thread, NULL, run_requests, &queues[0][0] + i))

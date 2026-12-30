@@ -14,6 +14,8 @@
 #undef lock
 #undef LOG_TAG
 #include "../sim_files.c"
+#undef LOG_TAG
+#include "../gps.c"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -533,6 +535,38 @@ static void test_fixed_numbers(void)
     check("no PIN2", !ask(RIL_REQUEST_SIM_IO, &io, sizeof(io)) && error == RIL_E_SIM_PIN2);
 }
 
+/* This side is the GPS program */
+static void test_gps(void)
+{
+    static const char directory[] = "/data/local/tmp/ril_gps";
+    static const int wanted[] = { MESSAGE_CLOCK_WANTED, MESSAGE_CLOCK_NOT_WANTED,
+                                  MESSAGE_CELLS_WANTED };
+    struct header h = { sizeof(h), MARK_NUMBER, 0, MARK_NUMBER, 0, sizeof(int32_t), 0, 0 };
+    int32_t reply[9];
+
+    mkdir(directory, 0700);
+    start_gps(directory);
+    int in = open_pipe(directory, ".rild.to_server", O_RDONLY);
+    int out = open_pipe(directory, ".rild.to_client", O_WRONLY);
+    for (int i = 0; i < 3; i++) {
+        h.type = wanted[i];
+        write(out, &h, sizeof(h));
+        bool ok = read_all(in, reply, sizeof(reply));
+        printf("  answer %d: %d\n", reply[4], reply[8]);
+        check("GPS", ok && reply[0] == sizeof(reply) && reply[7] == 4 &&
+                     reply[4] == (i == 2 ? MESSAGE_CELLS : MESSAGE_CLOCK_STATE));
+    }
+    check("clock off", clock_device < 0);
+    set_clock(true);
+    check("clock device", clock_device >= 0);
+    set_clock(false);
+    close(out);
+    close(in);
+    unlink("/data/local/tmp/ril_gps/.rild.to_server");
+    unlink("/data/local/tmp/ril_gps/.rild.to_client");
+    rmdir(directory);
+}
+
 static void test_networks(void)
 {
     int number = 2, off = 0;
@@ -583,6 +617,7 @@ int main(void)
     test_data();
     test_toolkit();
     test_fixed_numbers();
+    test_gps();
     test_networks();
     test_cell_messages();
     printf("%d failures\n", failures);
