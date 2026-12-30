@@ -98,6 +98,11 @@ static const struct handler {
     { RIL_REQUEST_SCREEN_STATE, set_screen_state, NUMBERS, MAIN },
     { RIL_REQUEST_SET_TTY_MODE, set_tty_mode, NUMBERS, CALLS },
     { RIL_REQUEST_QUERY_TTY_MODE, get_tty_mode, NOTHING, CALLS },
+    { RIL_REQUEST_REPORT_STK_SERVICE_IS_RUNNING, on_toolkit_ready, NOTHING, SERVICES },
+    { RIL_REQUEST_STK_SEND_ENVELOPE_COMMAND, send_envelope, STRING, SERVICES },
+    { RIL_REQUEST_STK_SEND_ENVELOPE_WITH_STATUS, send_envelope, STRING, SERVICES },
+    { RIL_REQUEST_STK_SEND_TERMINAL_RESPONSE, send_terminal_response, STRING, SERVICES },
+    { RIL_REQUEST_STK_HANDLE_CALL_SETUP_REQUESTED_FROM_SIM, allow_sim_call, NUMBERS, CALLS },
     { RIL_REQUEST_ANSWER, answer_call, NOTHING, CALLS },
     { RIL_REQUEST_DTMF_START, start_tone, STRING, CALLS },
     { RIL_REQUEST_DTMF_STOP, stop_tone, NOTHING, CALLS },
@@ -176,6 +181,9 @@ void on_modem_notification(int sim, int id, int result, const void *content)
         on_call_refused(sim);
         on_service_refused(sim);
         break;
+    case 0x2694:
+        on_sim_command(sim, content);
+        break;
     case 0x352:
         on_call_notice(sim, content);
         break;
@@ -184,6 +192,9 @@ void on_modem_notification(int sim, int id, int result, const void *content)
         break;
     case 0x638:
         on_connection_wanted(sim, content);
+        break;
+    case 0x812:
+        send_event(RIL_UNSOL_STK_SESSION_END, NULL, 0, sim);
         break;
     case 0x900:
     case 0x901:

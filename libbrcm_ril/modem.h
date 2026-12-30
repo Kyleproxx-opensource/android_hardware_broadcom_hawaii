@@ -64,6 +64,8 @@ REQUEST(PdpApi_SetPDPContext, uint8_t number, uint8_t parameters, const uint8_t 
         uint8_t header_compression);
 REQUEST(PdpApi_SetPDPNWIControlFlag, uint8_t flag);
 REQUEST(PhoneCtrlApi_GetRxSignalInfo);
+REQUEST(SatkApi_SendEnvelopeCmdReq, const uint8_t *data, uint8_t size);
+REQUEST(SatkApi_SendTerminalRspReq, const uint8_t *data, uint8_t size);
 REQUEST(PhoneCtrlApi_GetSystemState);
 REQUEST(PhoneCtrlApi_ProcessNoRfReq);
 REQUEST(PhoneCtrlApi_ProcessPowerUpReq);

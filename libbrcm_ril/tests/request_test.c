@@ -6,7 +6,12 @@
  * after rild has started the modem, and stop rild before. It sends nothing to
  * the network. The message that it writes to the SIM card is deleted again.
  */
-#include "../data.c" /* for its inner parts */
+/* for their inner parts */
+#include "../data.c"
+#undef LOG_TAG
+#define lock toolkit_lock
+#include "../toolkit.c"
+#undef lock
 
 #include <pthread.h>
 #include <stdio.h>
@@ -450,6 +455,58 @@ static void test_data(void)
     system(command);
 }
 
+static struct command make_command(const char *text)
+{
+    struct command command;
+    memset(&command, 0, sizeof(command));
+    command.size = read_hex(text, command.data, sizeof(command.data));
+    return command;
+}
+
+/* Nothing is sent to the SIM card */
+static void test_toolkit(void)
+{
+    static const char display[] = "D0108103012180820281028D05044F70656E";
+    static const char call[] = "D01181030110008202818386069121436587F9";
+    static const char changed[] = "D0128103010101820281829207013F007F206F07";
+    struct command command;
+    struct field details;
+    char number[NUMBER_MAX];
+    ProactiveCmdData message;
+
+    command = make_command(display);
+    check("a command", read_details(&command, &details) && details.data[1] == 0x21);
+    struct reply r = make_reply(&details, RESULT_GOOD, NOTHING_MORE);
+    check("its answer", r.size == 12 &&
+                        !memcmp(r.data, "\x81\x03\x01\x21\x80\x82\x02\x82\x81\x83\x01\x00", 12));
+    command.size--;
+    check("too short", !read_details(&command, &details));
+
+    memset(&message, 0, sizeof(message));
+    message.data_len = read_hex(display, message.data, sizeof(message.data));
+    first_event = 0;
+    on_modem_notification(0, 0x2694, 0, &message);
+    check("it waits", !first_event);
+    check("Android is ready", ask(RIL_REQUEST_REPORT_STK_SERVICE_IS_RUNNING, NULL, 0));
+    check("it comes", first_event == RIL_UNSOL_STK_PROACTIVE_COMMAND);
+    first_event = 0;
+    on_modem_notification(0, 0x812, 0, NULL);
+    check("the end", first_event == RIL_UNSOL_STK_SESSION_END);
+
+    command = make_command(call);
+    check("number", read_number(&command, number, sizeof(number)) &&
+                    !strcmp(number, "+123456789"));
+    command = make_command(changed);
+    check("changed file", get_file(&command) == 0x6f07);
+    check("bad envelope", !ask(RIL_REQUEST_STK_SEND_ENVELOPE_COMMAND, "D3x", 3) &&
+                          error == RIL_E_INVALID_ARGUMENTS);
+    check("bad response", !ask(RIL_REQUEST_STK_SEND_TERMINAL_RESPONSE, "", 0) &&
+                          error == RIL_E_INVALID_ARGUMENTS);
+    int yes = 1;
+    check("no call wanted", !ask(RIL_REQUEST_STK_HANDLE_CALL_SETUP_REQUESTED_FROM_SIM, &yes,
+                                 sizeof(yes)));
+}
+
 static void test_networks(void)
 {
     int number = 2, off = 0;
@@ -498,6 +555,7 @@ int main(void)
     test_text();
     test_services();
     test_data();
+    test_toolkit();
     test_networks();
     test_cell_messages();
     printf("%d failures\n", failures);

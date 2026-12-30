@@ -162,6 +162,7 @@ void read_emergency_numbers(const struct request *request);
 bool is_emergency_number(int sim, const char *number);
 
 /* calls.c */
+enum { NUMBER_MAX = 82 };
 void get_current_calls(const struct request *request);
 void dial(const struct request *request);
 void answer_call(const struct request *request);
@@ -187,7 +188,17 @@ void on_call_progress(int sim, const void *content);
 void on_call_status(int sim, const void *content);
 void on_call_end(int sim, int result, const void *content);
 void on_call_refused(int sim);
+bool make_room(int sim, bool hold, bool end);
+void make_sim_call(int sim, const char *number);
 int get_call_type(int sim, int call); /* odd: received, -1: there is none */
+
+/* toolkit.c */
+void on_toolkit_ready(const struct request *request);
+void send_terminal_response(const struct request *request);
+void send_envelope(const struct request *request);
+void allow_sim_call(const struct request *request);
+void on_sim_command(int sim, const void *content);
+void on_sim_call(int sim, bool connected, int cause);
 
 /* sms.c */
 void send_sms(const struct request *request);

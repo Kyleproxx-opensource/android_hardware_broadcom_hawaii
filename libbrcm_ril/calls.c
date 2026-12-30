@@ -16,7 +16,7 @@
 #include "modem.h"
 #include "ril.h"
 
-enum { CALLS_MAX = 16, NUMBER_MAX = 82 };
+enum { CALLS_MAX = 16 };
 enum { NO_CALL = 101 };
 enum { BUSY_CALL_INDEX = 100 }; /* the list is just changing */
 
@@ -55,6 +55,7 @@ struct attempt {
     bool started; /* the modem has it in its list */
     bool failed; /* before that */
     bool waiting; /* for the next try */
+    bool for_sim; /* until on_sim_call() is told */
     int call; /* NO_CALL: not known */
     time_t end; /* of trying again */
     char number[NUMBER_MAX];
@@ -311,28 +312,21 @@ static void make_call(int sim)
         MODEM_START(sim, CcApi_MakeVoiceCall, (const uint8_t *)attempt.number, attempt.param);
 }
 
-void dial(const struct request *request)
+/* Returns whether the modem has the call */
+static bool start_call(int sim, const char *number, int clir, bool for_sim)
 {
-    const RIL_Dial *call = request->data;
-    int sim = request->sim;
     struct attempt attempt;
+    bool emergency = is_emergency_number(sim, number);
 
-    if (!is_dial_string(call->address)) {
-        pthread_mutex_lock(&lock);
-        states[sim].last_cause = CALL_FAIL_INVALID_NUMBER_FORMAT;
-        pthread_mutex_unlock(&lock);
-        answer(request, RIL_E_INVALID_ARGUMENTS, NULL, 0);
-        return;
-    }
-    bool emergency = is_emergency_number(sim, call->address);
     memset(&attempt, 0, sizeof(attempt));
     attempt.active = true;
+    attempt.for_sim = for_sim;
     attempt.call = NO_CALL;
     attempt.end = now() + (emergency ? 60 : 30);
-    strcpy(attempt.number, call->address);
+    strcpy(attempt.number, number);
     attempt.param.isEmergency = emergency;
     attempt.param.isFdnChkSkipped = emergency;
-    attempt.param.clirMode = call->clir;
+    attempt.param.clirMode = clir;
     attempt.param.cugInfo.cug_index = 0xffff; /* none */
     ALOGI("sim %d: dial%s", sim, emergency ? ", emergency" : "");
 
@@ -347,7 +341,6 @@ void dial(const struct request *request)
     pthread_mutex_unlock(&lock);
     make_call(sim);
 
-    /* When the answer is good, Android wants the call to be in the list */
     int error = 0;
     pthread_mutex_lock(&lock);
     while (!state->attempt.started && !state->attempt.failed && error != ETIMEDOUT)
@@ -356,7 +349,41 @@ void dial(const struct request *request)
     pthread_mutex_unlock(&lock);
     if (error)
         ALOGE("sim %d: the modem does not say whether it dials", sim);
-    answer(request, failed ? RIL_E_GENERIC_FAILURE : RIL_E_SUCCESS, NULL, 0);
+    return !failed;
+}
+
+void dial(const struct request *request)
+{
+    const RIL_Dial *call = request->data;
+    int sim = request->sim;
+
+    if (!is_dial_string(call->address)) {
+        pthread_mutex_lock(&lock);
+        states[sim].last_cause = CALL_FAIL_INVALID_NUMBER_FORMAT;
+        pthread_mutex_unlock(&lock);
+        answer(request, RIL_E_INVALID_ARGUMENTS, NULL, 0);
+        return;
+    }
+    /* When the answer is good, Android wants the call to be in the list */
+    bool ok = start_call(sim, call->address, call->clir, false);
+    answer(request, ok ? RIL_E_SUCCESS : RIL_E_GENERIC_FAILURE, NULL, 0);
+}
+
+/* For a program on the SIM card. on_sim_call() gets the result. */
+void make_sim_call(int sim, const char *number)
+{
+    if (is_dial_string(number))
+        start_call(sim, number, 0, true);
+    else
+        on_sim_call(sim, false, -1);
+}
+
+/* With the lock. Whether that call was the one of the SIM. */
+static bool end_sim_call(struct state *state)
+{
+    bool for_sim = state->attempt.for_sim;
+    state->attempt.for_sim = false;
+    return for_sim;
 }
 
 /* The job for the next try */
@@ -378,7 +405,10 @@ static bool stop_dialing(int sim)
         state->attempt.waiting = false;
         state->last_cause = CALL_FAIL_NORMAL;
     }
+    bool for_sim = waiting && end_sim_call(state);
     pthread_mutex_unlock(&lock);
+    if (for_sim)
+        on_sim_call(sim, false, -1);
     if (waiting)
         send_changed(sim);
     return waiting;
@@ -511,6 +541,29 @@ void switch_calls(const struct request *request)
     else if (held != NO_CALL)
         ok = CHANGE_CALL(sim, RESUME_GOOD, CcApi_RetrieveCall, held);
     answer_done(request, ok);
+}
+
+/* Before a new call: holds or ends the others. Returns false if there are some
+ * and neither is wanted, or it is not possible. */
+bool make_room(int sim, bool hold, bool end)
+{
+    struct call calls[CALLS_MAX];
+    int count = get_calls(sim, calls);
+    bool ok = count >= 0;
+
+    if (count <= 0)
+        return ok;
+    if (end) {
+        for (int i = 0; i < count; i++)
+            ok &= DO_CALL(sim, CcApi_EndCall, calls[i].index);
+        return ok;
+    }
+    int active = find_group(sim, calls, count, RIL_CALL_ACTIVE), active_count, held_count;
+    find_call(calls, count, RIL_CALL_ACTIVE, &active_count);
+    find_call(calls, count, RIL_CALL_HOLDING, &held_count);
+    if (!hold || active_count + held_count != count || (active_count && held_count))
+        return false; /* also when one is not connected yet */
+    return !active_count || CHANGE_CALL(sim, HOLD_GOOD, CcApi_HoldCall, active);
 }
 
 void join_calls(const struct request *request)
@@ -666,7 +719,9 @@ void on_call_connected(int sim, const void *content)
     const VoiceCallConnectMsg *call = content;
     pthread_mutex_lock(&lock);
     struct state *state = &states[sim];
+    bool for_sim = false;
     if (call && (state->attempt.call == NO_CALL || state->attempt.call == call->callIndex)) {
+        for_sim = end_sim_call(state);
         state->attempt.active = false;
         state->attempt.started = true;
         pthread_cond_signal(&changed);
@@ -675,6 +730,8 @@ void on_call_connected(int sim, const void *content)
     pthread_mutex_unlock(&lock);
     if (stop)
         send_ringback(sim, 0);
+    if (for_sim)
+        on_sim_call(sim, true, -1);
     send_changed(sim);
 }
 
@@ -759,7 +816,7 @@ void on_call_end(int sim, int result, const void *content)
     pthread_mutex_lock(&lock);
     struct state *state = &states[sim];
     struct attempt *attempt = &state->attempt;
-    bool was_attempt = attempt->active;
+    bool was_attempt = attempt->active, for_sim = false;
     if (attempt->active &&
         (!call || attempt->call == NO_CALL || attempt->call == call->callIndex)) {
         again = call && call->cause == CAUSE_RADIO_FAILURE && now() < attempt->end;
@@ -769,6 +826,9 @@ void on_call_end(int sim, int result, const void *content)
         attempt->failed = !attempt->started;
         pthread_cond_signal(&changed);
     }
+    if (!again && (call ? attempt->call == NO_CALL || attempt->call == call->callIndex :
+                          was_attempt))
+        for_sim = end_sim_call(state);
     if (!again && (call || was_attempt)) /* else only an action has failed */
         state->last_cause = call ? convert_cause(call->cause) : convert_result(result);
     int cause = state->last_cause;
@@ -779,6 +839,8 @@ void on_call_end(int sim, int result, const void *content)
           cause);
     if (stop)
         send_ringback(sim, 0);
+    if (for_sim)
+        on_sim_call(sim, false, call ? call->cause : -1);
     if (again)
         run_later(sim, CALLS, dial_again, NULL, 0);
     send_changed(sim);
@@ -795,7 +857,10 @@ void on_call_refused(int sim)
         state->last_cause = CALL_FAIL_ERROR_UNSPECIFIED;
         pthread_cond_signal(&changed);
     }
+    bool for_sim = end_sim_call(state);
     pthread_mutex_unlock(&lock);
+    if (for_sim)
+        on_sim_call(sim, false, -1);
     send_changed(sim);
 }
 
