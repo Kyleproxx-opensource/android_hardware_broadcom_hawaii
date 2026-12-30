@@ -34,7 +34,10 @@ struct HwPicture {
 struct HwRef {
     const HwPicture *pic;           /* NULL: empty slot */
     bool longTerm;
-    int32_t poc[2];
+    bool mbaff;
+    int32_t poc[2];                 /* of the top and the bottom field */
+
+    int32_t framePoc() const { return poc[0] < poc[1] ? poc[0] : poc[1]; }
 };
 
 struct HwSlice {
@@ -42,7 +45,7 @@ struct HwSlice {
     const Pps *pps;
     const Sps *sps;
     const std::vector<uint8_t> *nal;
-    uint32_t endMb;                 /* first macroblock of the next slice, or their number */
+    uint32_t endMb;                 /* where the next slice starts, or their number */
     bool last;
     /* slot, | H264_REF_BOTTOM for bottom fields */
     uint8_t refs[2][32];
@@ -58,6 +61,7 @@ public:
     HwPicture *allocPicture();
     static void freePicture(HwPicture *pic);
 
+    /* cur is a frame or one field of it, which its slices tell */
     void beginPicture(const HwPicture *cur, const int32_t poc[2], bool reference,
                       const HwRef refs[H264_SLOTS]);
     bool decode(const HwSlice &slice);
@@ -86,6 +90,9 @@ private:
     void setWeights(const HwSlice &s, uint32_t ctl);
     bool unpackCabac(const HwSlice &s, uint32_t ctl, Job *job, uint32_t *length);
     void fillProgramData(const HwSlice &s, uint32_t ctl, uint32_t length, uint32_t *data);
+    void fillDirectIndex(const HwSlice &s, uint8_t *index);
+    void fillDirectScale(const HwSlice &s, const HwRef &col, int16_t *scale);
+    int32_t curPoc(const SliceHeader &h) const;
     Job *nextJob();
 
     mm_context *mVce, *mCabac;

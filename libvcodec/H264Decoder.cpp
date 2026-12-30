@@ -162,9 +162,9 @@ void H264Decoder::nal(const uint8_t *data, size_t size, int64_t time)
 
 /* ---- picture order count, 8.2.1 ---- */
 
-void H264Decoder::computePoc(const SliceHeader &h, int32_t poc[2])
+void H264Decoder::computePoc(const SliceHeader &h, Picture *pic)
 {
-    int32_t maxFrameNum = 1 << mSps.log2MaxFrameNum;
+    int32_t maxFrameNum = 1 << mSps.log2MaxFrameNum, top, bottom;
     if (mSps.pocType == 0) {
         int32_t prevMsb = h.idr ? 0 : mPrevPocMsb, prevLsb = h.idr ? 0 : mPrevPocLsb;
         int32_t lsb = h.pocLsb, max = 1 << mSps.log2MaxPocLsb, msb = prevMsb;
@@ -172,41 +172,48 @@ void H264Decoder::computePoc(const SliceHeader &h, int32_t poc[2])
             msb += max;
         else if (lsb > prevLsb && lsb - prevLsb > max / 2)
             msb -= max;
-        poc[0] = msb + lsb;
-        poc[1] = poc[0] + h.deltaPocBottom;
+        top = msb + lsb;
+        bottom = top + h.deltaPocBottom;
         if (h.nalRefIdc) {
             mPrevPocMsb = msb;
             mPrevPocLsb = lsb;
         }
-        return;
+    } else {
+        int32_t offset = mPrevReset ? 0 : mFrameNumOffset;
+        int32_t prevNum = mPrevReset ? 0 : mPrevFrameNum;
+        if (h.idr)
+            offset = 0;
+        else if (prevNum > h.frameNum)
+            offset += maxFrameNum;
+        mFrameNumOffset = offset;
+        if (mSps.pocType == 2) {
+            top = bottom = h.idr ? 0 : 2 * (offset + h.frameNum) - !h.nalRefIdc;
+        } else {
+            int32_t cycle = mSps.offsetForRefFrame.size(), expected = 0;
+            int32_t absNum = cycle ? offset + h.frameNum : 0;
+            if (!h.nalRefIdc && absNum > 0)
+                --absNum;
+            if (absNum > 0) {
+                int32_t sum = 0;
+                for (int32_t o : mSps.offsetForRefFrame)
+                    sum += o;
+                expected = (absNum - 1) / cycle * sum;
+                for (int i = 0; i <= (absNum - 1) % cycle; ++i)
+                    expected += mSps.offsetForRefFrame[i];
+            }
+            if (!h.nalRefIdc)
+                expected += mSps.offsetForNonRefPic;
+            top = expected + h.deltaPoc[0];
+            bottom = top + mSps.offsetForTopToBottom + h.deltaPoc[1];
+        }
     }
-    int32_t offset = mPrevReset ? 0 : mFrameNumOffset;
-    int32_t prevNum = mPrevReset ? 0 : mPrevFrameNum;
-    if (h.idr)
-        offset = 0;
-    else if (prevNum > h.frameNum)
-        offset += maxFrameNum;
-    mFrameNumOffset = offset;
-    if (mSps.pocType == 2) {
-        poc[0] = poc[1] = h.idr ? 0 : 2 * (offset + h.frameNum) - !h.nalRefIdc;
-        return;
-    }
-    int32_t cycle = mSps.offsetForRefFrame.size(), expected = 0;
-    int32_t absNum = cycle ? offset + h.frameNum : 0;
-    if (!h.nalRefIdc && absNum > 0)
-        --absNum;
-    if (absNum > 0) {
-        int32_t sum = 0;
-        for (int32_t o : mSps.offsetForRefFrame)
-            sum += o;
-        expected = (absNum - 1) / cycle * sum;
-        for (int i = 0; i <= (absNum - 1) % cycle; ++i)
-            expected += mSps.offsetForRefFrame[i];
-    }
-    if (!h.nalRefIdc)
-        expected += mSps.offsetForNonRefPic;
-    poc[0] = expected + h.deltaPoc[0];
-    poc[1] = poc[0] + mSps.offsetForTopToBottom + h.deltaPoc[1];
+    if (!h.field || !h.bottom)
+        pic->poc[0] = top;
+    if (!h.field || h.bottom)
+        pic->poc[1] = bottom;
+    /* a lonely field: whatever asks for the other one gets this */
+    if (h.field && !pic->fields)
+        pic->poc[!h.bottom] = pic->poc[h.bottom];
 }
 
 /* ---- reference pictures, 8.2.4 and 8.2.5 ---- */
@@ -216,20 +223,21 @@ void H264Decoder::slideWindow()
     unsigned count = 0;
     Picture *oldest = NULL;
     for (const PictureRef &p : mDpb) {
-        if (!p->reference)
+        if (!p->reference() || p == mField)
             continue;
         ++count;
-        if (p->longIndex < 0 && (!oldest || p->picNum < oldest->picNum))
+        if (p->shortRef && (!oldest || p->wrap < oldest->wrap))
             oldest = p.get();
     }
     if (count >= std::max<unsigned>(mSps.maxRefFrames, 1) && oldest)
-        oldest->reference = false;
+        oldest->shortRef = 0;
 }
 
-/* numbers of the short term pictures as seen from a frame number */
-static int32_t picNumber(int32_t frameNum, int32_t current, int32_t max)
+void H264Decoder::updateWraps(int32_t frameNum)
 {
-    return frameNum > current ? frameNum - max : frameNum;
+    for (const PictureRef &p : mDpb)
+        p->wrap = p->frameNum > frameNum ? p->frameNum - (1 << mSps.log2MaxFrameNum) :
+                                           p->frameNum;
 }
 
 void H264Decoder::fillFrameNumGap(const SliceHeader &h)
@@ -244,8 +252,9 @@ void H264Decoder::fillFrameNumGap(const SliceHeader &h)
     }
     /* what stands in for the missing ones */
     PictureRef last;
+    updateWraps(prev);
     for (const PictureRef &p : mDpb)
-        if (p->reference && p->longIndex < 0 && (!last || p->picNum > last->picNum))
+        if (p->shortRef && (!last || p->wrap > last->wrap))
             last = p;
     if (!last)
         return;
@@ -253,40 +262,70 @@ void H264Decoder::fillFrameNumGap(const SliceHeader &h)
     int32_t skip = std::max<int32_t>(0, missing - mSps.maxRefFrames);
     for (int32_t i = skip; i < missing; ++i) {
         int32_t num = (prev + 1 + i) % max;
-        for (const PictureRef &p : mDpb)
-            p->picNum = picNumber(p->frameNum, num, max);
+        updateWraps(num);
         slideWindow();
         PictureRef p(new Picture(*last));
-        p->frameNum = p->picNum = num;
-        p->reference = true;
-        p->waiting = false;
-        p->slot = -1;
+        p->frameNum = p->wrap = num;
+        p->shortRef = p->fields = FRAME;
+        p->longRef = 0;
+        p->waiting = p->open = false;
+        makeRoom(p);
         store(p);
-        mPrevRefFrameNum = num;
+        mPrevRefFrameNum = mPrevFrameNum = num;
     }
 }
 
-void H264Decoder::modifyList(const SliceHeader &h, int l, std::vector<PictureRef> *list)
+/* fields of the frames in turns, starting with this parity: 8.2.4.2.5 */
+void H264Decoder::addFields(const std::vector<PictureRef> &frames, bool isLong, uint8_t parity,
+                            RefList *list)
 {
-    int32_t max = 1 << mSps.log2MaxFrameNum, pred = h.frameNum;
+    size_t at[2] = { 0, 0 };
+    for (bool found = true, other = false; found; other = !other) {
+        found = false;
+        /* when one kind is used up the rest of the other follows */
+        for (int tries = 0; tries < 2 && !found; ++tries, other = found ? other : !other) {
+            uint8_t want = other ? parity ^ FRAME : parity;
+            for (size_t &i = at[other]; i < frames.size() && !found; ++i) {
+                if ((isLong ? frames[i]->longRef : frames[i]->shortRef) & want) {
+                    Ref r = { frames[i], want };
+                    list->push_back(r);
+                    found = true;
+                }
+            }
+            if (found)
+                break;
+        }
+    }
+}
+
+void H264Decoder::modifyList(const SliceHeader &h, int l, RefList *list)
+{
+    int32_t max = 1 << (mSps.log2MaxFrameNum + h.field);
+    int32_t current = h.field ? 2 * h.frameNum + 1 : h.frameNum, pred = current;
+    uint8_t same = h.field ? h.bottom ? BOTTOM : TOP : FRAME;
     size_t at = 0, count = h.refCount[l];
     for (const RefMod &m : h.mods[l]) {
         if (at >= count)
             break;
-        PictureRef found;
-        if (m.op == 2) {
-            for (const PictureRef &p : mDpb)
-                if (p->reference && p->longIndex == (int)m.value)
-                    found = p;
-        } else {
+        int32_t num = m.value;
+        if (m.op != 2) {
             int32_t diff = m.value + 1;
             pred = (pred + (m.op ? diff : max - diff)) % max;
-            int32_t num = pred > h.frameNum ? pred - max : pred;
-            for (const PictureRef &p : mDpb)
-                if (p->reference && p->longIndex < 0 && p->picNum == num)
-                    found = p;
+            num = pred > current ? pred - max : pred;
         }
-        if (!found) {
+        uint8_t fields = same;
+        if (h.field) {
+            if (!(num & 1))
+                fields ^= FRAME;
+            num >>= 1;
+        }
+        Ref found = { PictureRef(), fields };
+        for (const PictureRef &p : mDpb) {
+            if (m.op == 2 ? (p->longRef & fields) == fields && p->longIndex == num :
+                            (p->shortRef & fields) == fields && p->wrap == num)
+                found.pic = p;
+        }
+        if (!found.pic) {
             ++mErrors;
             continue;
         }
@@ -311,21 +350,26 @@ void H264Decoder::buildLists(const Slice &s, int32_t poc, uint8_t refs[2][32])
     if (h.type == SLICE_I)
         return;
 
-    std::vector<PictureRef> shorts, longs, lists[2];
-    for (const PictureRef &p : mDpb)
-        if (p->reference)
-            (p->longIndex < 0 ? shorts : longs).push_back(p);
+    /* frames count if both fields do, for fields any will do */
+    std::vector<PictureRef> shorts, longs;
+    for (const PictureRef &p : mDpb) {
+        if (h.field ? p->shortRef : p->shortRef == FRAME)
+            shorts.push_back(p);
+        if (h.field ? p->longRef : p->longRef == FRAME)
+            longs.push_back(p);
+    }
     std::sort(longs.begin(), longs.end(), [](const PictureRef &a, const PictureRef &b) {
         return a->longIndex < b->longIndex;
     });
-    if (h.type == SLICE_P) {
-        std::sort(shorts.begin(), shorts.end(), [](const PictureRef &a, const PictureRef &b) {
-            return a->picNum > b->picNum;
-        });
-        lists[0] = shorts;
-        lists[0].insert(lists[0].end(), longs.begin(), longs.end());
-    } else {
-        for (int l = 0; l < 2; ++l) {
+
+    RefList lists[2];
+    int count = h.type == SLICE_B ? 2 : 1;
+    for (int l = 0; l < count; ++l) {
+        if (h.type == SLICE_P) {
+            std::sort(shorts.begin(), shorts.end(), [](const PictureRef &a, const PictureRef &b) {
+                return a->wrap > b->wrap;
+            });
+        } else {
             /* nearest first: the past for list 0, the future for list 1 */
             std::sort(shorts.begin(), shorts.end(), [=](const PictureRef &a, const PictureRef &b) {
                 bool pastA = a->order() <= poc, pastB = b->order() <= poc;
@@ -333,86 +377,116 @@ void H264Decoder::buildLists(const Slice &s, int32_t poc, uint8_t refs[2][32])
                     return l ? pastB : pastA;
                 return pastA ? a->order() > b->order() : a->order() < b->order();
             });
-            lists[l] = shorts;
-            lists[l].insert(lists[l].end(), longs.begin(), longs.end());
         }
-        if (lists[1].size() > 1 && lists[0] == lists[1])
-            std::swap(lists[1][0], lists[1][1]);
+        if (h.field) {
+            uint8_t parity = h.bottom ? BOTTOM : TOP;
+            addFields(shorts, false, parity, &lists[l]);
+            addFields(longs, true, parity, &lists[l]);
+        } else {
+            for (const auto &frames : { shorts, longs }) {
+                for (const PictureRef &p : frames) {
+                    Ref r = { p, FRAME };
+                    lists[l].push_back(r);
+                }
+            }
+        }
     }
-    for (int l = 0; l < (h.type == SLICE_B ? 2 : 1); ++l) {
+    if (lists[1].size() > 1 && lists[0] == lists[1])
+        std::swap(lists[1][0], lists[1][1]);
+
+    for (int l = 0; l < count; ++l) {
         if (lists[l].size() > h.refCount[l])
             lists[l].resize(h.refCount[l]);
         modifyList(h, l, &lists[l]);
-        uint8_t slot = H264_NO_REF;
+        uint8_t ref = H264_NO_REF;
         for (int i = 0; i < 32; ++i) {
             if (i < (int)lists[l].size())
-                slot = lists[l][i]->slot;
-            refs[l][i] = slot;
+                ref = lists[l][i].pic->slot | (lists[l][i].fields == BOTTOM ? H264_REF_BOTTOM : 0);
+            refs[l][i] = ref;
         }
     }
 }
 
 void H264Decoder::mark(const SliceHeader &h, Picture *cur)
 {
-    cur->reference = true;
+    uint8_t self = h.field ? h.bottom ? BOTTOM : TOP : FRAME;
     if (h.idr) {
         for (const PictureRef &p : mDpb)
-            p->reference = false;
-        if (h.longTermReference)
-            cur->longIndex = 0;
+            if (p.get() != cur)
+                p->shortRef = p->longRef = 0;
+        cur->longIndex = 0;
+        (h.longTermReference ? cur->longRef : cur->shortRef) |= self;
         return;
     }
     if (!h.adaptiveMarking) {
-        slideWindow();
+        /* the second field goes with the first */
+        if (!(cur->shortRef & ~self))
+            slideWindow();
+        cur->shortRef |= self;
         return;
     }
+    bool toLong = false;
+    int32_t current = h.field ? 2 * h.frameNum + 1 : h.frameNum;
     for (const RefMod &m : h.marking) {
-        int32_t num = h.frameNum - ((m.value & 0xffff) + 1);
-        int value = m.value & 0xffff;
-        for (const PictureRef &p : mDpb) {
-            if (!p->reference)
-                continue;
-            bool isLong = p->longIndex >= 0;
-            switch (m.op) {
-            case 1:
-                if (!isLong && p->picNum == num)
-                    p->reference = false;
-                break;
-            case 2:
-                if (isLong && p->longIndex == value)
-                    p->reference = false;
-                break;
-            case 3:
-                if (isLong && p->longIndex == (int)(m.value >> 16))
-                    p->reference = false;
-                break;
-            case 4:
-                if (isLong && p->longIndex >= value)
-                    p->reference = false;
-                break;
-            case 5:
-                p->reference = false;
-                break;
-            case 6:
-                if (isLong && p->longIndex == value)
-                    p->reference = false;
-                break;
-            }
+        int32_t value = m.value & 0xffff, num = m.op == 2 ? value : current - (value + 1);
+        int index = m.op == 3 ? m.value >> 16 : value;
+        /* the fields that operations 1 to 3 are about */
+        uint8_t fields = self;
+        if (h.field) {
+            if (!(num & 1))
+                fields ^= FRAME;
+            num >>= 1;
         }
-        if (m.op == 3) {
+        PictureRef target;
+        for (const PictureRef &p : mDpb) {
+            if (m.op == 2 ? p->longRef & fields && p->longIndex == num :
+                            p->shortRef & fields && p->wrap == num)
+                target = p;
+        }
+        switch (m.op) {
+        case 1:
+            if (target)
+                target->shortRef &= ~fields;
+            break;
+        case 2:
+            if (target)
+                target->longRef &= ~fields;
+            break;
+        case 3:
             for (const PictureRef &p : mDpb)
-                if (p->reference && p->longIndex < 0 && p->picNum == num)
-                    p->longIndex = m.value >> 16;
-        } else if (m.op == 5) {
-            cur->longIndex = -1;
-        } else if (m.op == 6) {
-            cur->longIndex = value;
+                if (p->longRef && p->longIndex == index && p != target)
+                    p->longRef = 0;
+            if (target) {
+                if (target->longRef && target->longIndex != index)
+                    target->longRef = 0;
+                target->longIndex = index;
+                target->shortRef &= ~fields;
+                target->longRef |= fields;
+            }
+            break;
+        case 4:
+            for (const PictureRef &p : mDpb)
+                if (p->longIndex >= index)
+                    p->longRef = 0;
+            break;
+        case 5:
+            for (const PictureRef &p : mDpb)
+                p->shortRef = p->longRef = 0;
+            break;
+        case 6:
+            for (const PictureRef &p : mDpb)
+                if (p->longRef && p->longIndex == index && p.get() != cur)
+                    p->longRef = 0;
+            toLong = true;
+            cur->longIndex = index;
+            break;
         }
     }
+    (toLong ? cur->longRef : cur->shortRef) |= self;
     /* a broken stream must not fill all slots */
     unsigned count = 0;
     for (const PictureRef &p : mDpb)
-        count += p->reference;
+        count += p->reference() && p.get() != cur;
     if (count >= H264_SLOTS)
         slideWindow();
 }
@@ -422,7 +496,7 @@ void H264Decoder::mark(const SliceHeader &h, Picture *cur)
 void H264Decoder::removeUnused()
 {
     mDpb.erase(std::remove_if(mDpb.begin(), mDpb.end(), [](const PictureRef &p) {
-        return !p->reference && !p->waiting;
+        return !p->reference() && !p->waiting && !p->open;
     }), mDpb.end());
 }
 
@@ -459,39 +533,58 @@ void H264Decoder::showAll()
         show(p);
 }
 
-void H264Decoder::store(const PictureRef &pic)
+/* a place in the buffer, and a slot if others may refer to it */
+void H264Decoder::makeRoom(const PictureRef &pic)
 {
     removeUnused();
     while (mDpb.size() >= mDpbSize) {
         PictureRef next = nextToShow();
         if (!next)
             break;
-        if (!pic->reference && pic->waiting && pic->order() < next->order()) {
-            show(pic);
-            return;
-        }
+        /* nobody needs it later, and it is the next one anyway */
+        if (!pic->reference() && !pic->open && pic->waiting && pic->order() < next->order())
+            break;
         show(next);
         removeUnused();
     }
-    if (pic->reference) {
-        uint32_t used = 0;
-        for (const PictureRef &p : mDpb)
-            if (p->slot >= 0 && p->reference)
-                used |= 1u << p->slot;
+    pic->slot = -1;
+    if (!pic->reference())
+        return;
+    uint32_t used = 0;
+    for (const PictureRef &p : mDpb)
+        if (p->slot >= 0 && p->reference())
+            used |= 1u << p->slot;
+    if ((used & 0xffff) != 0xffff)
         pic->slot = __builtin_ctz(~used);
-        if (pic->slot >= H264_SLOTS) {
-            pic->slot = -1;
-            pic->reference = false;
-        }
-    }
-    mDpb.push_back(pic);
+    else
+        pic->shortRef = pic->longRef = 0;
+}
 
+void H264Decoder::store(const PictureRef &pic)
+{
+    mDpb.push_back(pic);
+    limitDelay();
+}
+
+void H264Decoder::limitDelay()
+{
     unsigned waiting = 0;
     for (const PictureRef &p : mDpb)
         waiting += p->waiting;
     for (; waiting > mReorder; --waiting)
         show(nextToShow());
     removeUnused();
+}
+
+/* the second field came, or it never will */
+void H264Decoder::closeField()
+{
+    if (!mField)
+        return;
+    mField->open = false;
+    mField->waiting = true;
+    mField.reset();
+    limitDelay();
 }
 
 /* ---- pictures ---- */
@@ -503,12 +596,12 @@ void H264Decoder::endPicture()
     std::vector<Slice> slices;
     slices.swap(mSlices);
     const SliceHeader &h = slices[0].header;
+    uint8_t self = h.field ? h.bottom ? BOTTOM : TOP : FRAME;
 
-    if (h.field || h.mbaff) {
-        ALOGE("interlaced video is not supported");
-        ++mErrors;
-        return;
-    }
+    bool second = mField && h.field && !h.idr && mField->fields == (self ^ FRAME) &&
+                  mField->frameNum == h.frameNum && (mField->slot >= 0 || !h.nalRefIdc);
+    if (!second)
+        closeField();
     if (h.idr || !mSps.valid) {
         if (!activate(mSpss[h.sps])) {
             ++mErrors;
@@ -522,32 +615,38 @@ void H264Decoder::endPicture()
         return;         /* nothing to predict from */
     mStarted = true;
 
-    fillFrameNumGap(h);
-    PictureRef cur(new Picture());
-    cur->slot = cur->longIndex = -1;
-    cur->frameNum = cur->picNum = h.frameNum;
-    cur->time = mTime;
-    computePoc(h, cur->poc);
-    cur->hw = newMemory();
-    if (!cur->hw) {
-        ++mErrors;
-        return;
+    PictureRef cur = mField;
+    if (!second) {
+        fillFrameNumGap(h);
+        cur = PictureRef(new Picture());
+        cur->slot = -1;
+        cur->frameNum = cur->wrap = h.frameNum;
+        cur->mbaff = h.mbaff;
+        cur->time = mTime;
+        cur->hw = newMemory();
+        if (!cur->hw) {
+            ++mErrors;
+            return;
+        }
     }
+    computePoc(h, cur.get());
+    updateWraps(h.frameNum);
 
     HwRef refs[H264_SLOTS];
     memset(refs, 0, sizeof(refs));
     for (const PictureRef &p : mDpb) {
-        p->picNum = picNumber(p->frameNum, h.frameNum, 1 << mSps.log2MaxFrameNum);
-        if (!p->reference || p->slot < 0)
+        if (!p->reference() || p->slot < 0)
             continue;
         HwRef &r = refs[p->slot];
         r.pic = p->hw.get();
-        r.longTerm = p->longIndex >= 0;
+        r.longTerm = p->longRef;
+        r.mbaff = p->mbaff;
         r.poc[0] = p->poc[0];
         r.poc[1] = p->poc[1];
     }
 
     mHw.beginPicture(cur->hw.get(), cur->poc, h.nalRefIdc, refs);
+    int32_t poc = h.field ? cur->poc[h.bottom] : std::min(cur->poc[0], cur->poc[1]);
     for (size_t i = 0; i < slices.size(); ++i) {
         const Slice &s = slices[i];
         HwSlice hs;
@@ -556,18 +655,20 @@ void H264Decoder::endPicture()
         hs.sps = &mSps;
         hs.nal = &s.nal;
         hs.last = i + 1 == slices.size();
-        hs.endMb = hs.last ? mSps.mbWidth * mSps.mbHeight : slices[i + 1].header.firstMb;
+        hs.endMb = hs.last ? mSps.mbWidth * mSps.mbHeight >> (h.field || h.mbaff) :
+                             slices[i + 1].header.firstMb;
         if (hs.endMb <= s.header.firstMb) {
             ++mErrors;
             continue;
         }
-        buildLists(s, cur->order(), hs.refs);
+        buildLists(s, poc, hs.refs);
         if ((s.header.type != SLICE_I && hs.refs[0][0] == H264_NO_REF) ||
                 (s.header.type == SLICE_B && hs.refs[1][0] == H264_NO_REF) ||
                 !mHw.decode(hs))
             ++mErrors;
     }
     mHw.endPicture();
+    cur->fields |= self;
 
     bool reset = false;
     for (const RefMod &m : h.marking)
@@ -582,24 +683,34 @@ void H264Decoder::endPicture()
         mark(h, cur.get());
     if (reset) {
         /* from now on as if it had been the first */
-        int32_t base = cur->order();
+        int32_t base = h.field ? cur->poc[h.bottom] : cur->order();
         cur->poc[0] -= base;
         cur->poc[1] -= base;
         cur->frameNum = 0;
         mPrevPocMsb = 0;
-        mPrevPocLsb = cur->poc[0];
+        mPrevPocLsb = h.field && h.bottom ? 0 : cur->poc[0];
     }
     mPrevReset = reset;
     mPrevFrameNum = h.frameNum;
     if (h.nalRefIdc)
         mPrevRefFrameNum = h.frameNum;
-    cur->waiting = true;
+
+    if (second) {
+        closeField();
+        return;
+    }
+    cur->open = h.field;
+    cur->waiting = !h.field;
+    makeRoom(cur);
+    if (h.field)
+        mField = cur;
     store(cur);
 }
 
 void H264Decoder::drain()
 {
     endPicture();
+    closeField();
     showAll();
     removeUnused();
 }
@@ -608,6 +719,7 @@ void H264Decoder::flush()
 {
     mSlices.clear();
     mHw.wait();
+    mField.reset();
     mDpb.clear();
     mOutput.clear();
     mPrevPocMsb = mPrevPocLsb = 0;

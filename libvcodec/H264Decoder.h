@@ -49,29 +49,57 @@ private:
         std::vector<uint8_t> nal;
     };
 
+    /* a frame, or the fields of one */
+    enum { TOP = 1, BOTTOM = 2, FRAME = 3 };
+
     struct Picture {
         std::shared_ptr<HwPicture> hw;
         int slot;                       /* -1: not a reference */
         int32_t poc[2];
-        int32_t frameNum, picNum;
-        int longIndex;                  /* -1: short term */
-        bool reference;
+        int32_t frameNum;
+        int32_t wrap;                   /* the same, seen from the current picture */
+        int longIndex;
+        uint8_t fields;                 /* those decoded so far */
+        uint8_t shortRef, longRef;      /* fields that are references */
+        bool mbaff;
+        bool open;                      /* its second field may still come */
         bool waiting;                   /* to be shown */
         int64_t time;
 
-        int32_t order() const { return poc[0] < poc[1] ? poc[0] : poc[1]; }
+        int32_t order() const
+        {
+            if (fields != FRAME)
+                return poc[fields == BOTTOM];
+            return poc[0] < poc[1] ? poc[0] : poc[1];
+        }
+        bool reference() const { return shortRef | longRef; }
     };
     typedef std::shared_ptr<Picture> PictureRef;
 
+    /* a reference list entry: a frame or a field */
+    struct Ref {
+        PictureRef pic;
+        uint8_t fields;
+
+        bool operator==(const Ref &o) const { return pic == o.pic && fields == o.fields; }
+    };
+    typedef std::vector<Ref> RefList;
+
     bool activate(const Sps &sps);
     std::shared_ptr<HwPicture> newMemory();
-    void computePoc(const SliceHeader &h, int32_t poc[2]);
+    void computePoc(const SliceHeader &h, Picture *pic);
     void fillFrameNumGap(const SliceHeader &h);
     void buildLists(const Slice &s, int32_t poc, uint8_t refs[2][32]);
-    void modifyList(const SliceHeader &h, int list, std::vector<PictureRef> *refs);
+    static void addFields(const std::vector<PictureRef> &frames, bool isLong, uint8_t parity,
+                          RefList *list);
+    void modifyList(const SliceHeader &h, int l, RefList *list);
     void slideWindow();
     void mark(const SliceHeader &h, Picture *cur);
+    void makeRoom(const PictureRef &pic);
     void store(const PictureRef &pic);
+    void closeField();
+    void limitDelay();
+    void updateWraps(int32_t frameNum);
     void removeUnused();
     PictureRef nextToShow();
     void show(const PictureRef &pic);
@@ -88,6 +116,7 @@ private:
     int64_t mTime;
 
     std::vector<PictureRef> mDpb;
+    PictureRef mField;                  /* a first field that waits for the second */
     std::deque<H264Frame> mOutput;
     std::shared_ptr<std::vector<HwPicture *>> mFree;
 

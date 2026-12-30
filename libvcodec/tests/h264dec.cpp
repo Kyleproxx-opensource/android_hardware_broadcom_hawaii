@@ -90,7 +90,8 @@ int main(int argc, char **argv)
     save(dec);
     dec.wait();
     double t = now() - start;
-    printf("%u frames, %u errors, %.2f s, %.1f frames/s\n", gFrames, dec.errors(), t, gFrames / t);
+    fprintf(stderr, "%u frames, %u errors, %.2f s, %.1f frames/s\n", gFrames, dec.errors(), t,
+            gFrames / t);
     if (gOut)
         fclose(gOut);
     return dec.errors() != 0;

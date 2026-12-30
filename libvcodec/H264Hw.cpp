@@ -111,7 +111,7 @@ static_assert(sizeof(VceLaunch) == 0x130, "VceLaunch");
 #define CTL_REFS1(n)    ((n) < 3 ? (n) << 16 : 0u)
 #define CTL_WEIGHTS     (1u << 20)
 #define CTL_IMPLICIT    (3u << 20)
-#define CTL_COL_TOP     (1u << 22)
+#define CTL_COL_BOTTOM  (1u << 22)
 #define CTL_COL_LONG    (1u << 24)
 #define CTL_MONOCHROME  (1u << 25)
 #define CTL_8X8         (1u << 26)
@@ -387,6 +387,11 @@ static uint32_t distance(int32_t from, int32_t to)
     return std::max(-0x4000, std::min(0x3fff, to - from)) & 0x7fff;
 }
 
+int32_t H264Hw::curPoc(const SliceHeader &h) const
+{
+    return h.field ? mCurPoc[h.bottom] : std::min(mCurPoc[0], mCurPoc[1]);
+}
+
 void H264Hw::setWeights(const HwSlice &s, uint32_t ctl)
 {
     const SliceHeader &h = *s.header;
@@ -400,7 +405,7 @@ void H264Hw::setWeights(const HwSlice &s, uint32_t ctl)
                     write(WEIGHTS + n / 2 * 4, half << 16 | v);
                 half = v;
             }
-            int32_t frame = std::min(mCurPoc[0], mCurPoc[1]);
+            int32_t cur = curPoc(h);
             for (unsigned i = 0; i < H264_SLOTS; ++i) {
                 const HwRef &r = mRefs[i];
                 uint32_t lo = 0, hi = 0;
@@ -408,14 +413,19 @@ void H264Hw::setWeights(const HwSlice &s, uint32_t ctl)
                     lo = 0x80008000;
                     hi = 0x80000000;
                 } else if (r.pic) {
-                    lo = distance(frame, r.poc[0]) << 16 | distance(frame, r.poc[1]);
-                    hi = distance(frame, std::min(r.poc[0], r.poc[1])) << 16;
+                    lo = distance(cur, r.poc[0]) << 16 | distance(cur, r.poc[1]);
+                    hi = distance(cur, r.framePoc()) << 16;
                 }
                 write(WEIGHTS + 0x100 + i * 8, lo);
                 write(WEIGHTS + 0x104 + i * 8, hi);
             }
         }
-        write(WPRD_CTL, 0x5512);
+        uint32_t fields = 0;
+        if (h.mbaff) {
+            int32_t first = std::min(mCurPoc[0], mCurPoc[1]);
+            fields = ((mCurPoc[1] - first) & 0xff) << 16 | (mCurPoc[0] - first) << 24;
+        }
+        write(WPRD_CTL, fields | 0x5512);
         return;
     }
     if (!(ctl & CTL_WEIGHTS)) {
@@ -492,7 +502,7 @@ bool H264Hw::unpackCabac(const HwSlice &s, uint32_t ctl, Job *job, uint32_t *len
     uint32_t mode = kMode[!!(ctl & CTL_DIRECT_8X8) | !!(ctl & CTL_MONOCHROME) << 1 |
                           !!(ctl & CTL_8X8) << 2];
     uint32_t table = h.type == SLICE_I ? 0 : h.cabacInitIdc + 1;
-    uint32_t x = h.firstMb % mMbWidth, y = h.firstMb / mMbWidth;
+    uint32_t x = (h.firstMb % mMbWidth) << h.mbaff, y = h.firstMb / mMbWidth;
     static const uint8_t kField[8] = { 0x0, 0x8, 0x0, 0x4, 0xc, 0x8, 0xc, 0x4 };
     uint32_t place = h.type | kField[(ctl & 0xe0) >> 5] | std::min<uint32_t>(h.refCount[0], 31) << 4 |
                      std::min<uint32_t>(h.refCount[1], 31) << 10 | x << 16 | y << 24;
@@ -540,7 +550,7 @@ void H264Hw::fillProgramData(const HwSlice &s, uint32_t ctl, uint32_t length, ui
     const SliceHeader &h = *s.header;
     uint32_t *io = data + 0xe0 / 4, *in = data + 0x108 / 4;
     uint32_t first = h.firstMb << h.mbaff, end = s.endMb << h.mbaff;
-    uint32_t x = h.firstMb % mMbWidth, y = h.firstMb / mMbWidth;
+    uint32_t x = h.firstMb % mMbWidth, y = h.firstMb / mMbWidth << h.mbaff;
 
     io[0] = (ctl & CTL_TYPE) | (h.mbaff ? 2 : 0);
     io[1] = x;
@@ -589,22 +599,28 @@ void H264Hw::fillProgramData(const HwSlice &s, uint32_t ctl, uint32_t length, ui
     in[14] = in[15] = 0;
     in[16] = length;
 
-    /* motion vectors to write, and those of the first reference of list 1 to read */
+    /*
+     * Motion vectors to write, and those of the first reference of list 1 to read. The two rows
+     * of a pair, or the two fields, alternate. Frames need the address of the next odd row too.
+     */
     uint32_t step = ctl & CTL_DIRECT_8X8 ? 0x28 : 0x50;
-    uint32_t pair = step * 2 * (mMbWidth * (y / 2) + x);
-    uint32_t other = y & 1 ? step * mMbWidth * (y + 1) : step * mMbWidth * y;
+    uint32_t pair = step * 2 * (mMbWidth * (h.field ? y : y / 2) + x);
+    uint32_t other = step * mMbWidth * (y + (y & 1));
+    bool frame = !h.field && !h.mbaff;
     memset(&in[17], 0, 6 * sizeof(*in));
     if (mCurReference) {
         uint32_t base = mCur->motion->phys;
-        in[17] = base + pair + (y & 1 ? step : 0);
-        in[18] = base + other + (y & 1 ? 0 : step);
-        in[19] = step * 2;
+        in[17] = base + pair + ((h.field ? h.bottom : y & 1) ? step : 0);
+        if (frame)
+            in[18] = base + other + (y & 1 ? 0 : step);
+        in[19] = h.mbaff ? step : step * 2;
     }
     const HwRef *col = h.type == SLICE_B ? &mRefs[s.refs[1][0] & 0x7f] : NULL;
     if (col && col->pic) {
         uint32_t base = col->pic->motion->phys;
         in[20] = base + pair;
-        in[21] = base + other;
+        if (frame)
+            in[21] = base + other;
         in[22] = step * 2;
     }
     in[23] = h.type == SLICE_I ? 0 : (int8_t)s.refs[1][0];
@@ -625,32 +641,78 @@ void H264Hw::fillProgramData(const HwSlice &s, uint32_t ctl, uint32_t length, ui
     in[38] = in[18];
     in[39] = in[17];
 
-    /* index in list 0 of each slot, for temporal direct prediction */
     uint8_t *index = (uint8_t *)&data[0x1ac / 4];
     int16_t *scale = (int16_t *)&data[0x230 / 4];
     memset(index, 0, 0x84);
     memset(scale, 0, 0x18c);
-    if (h.type == SLICE_I)
-        return;
+    if (h.type != SLICE_I)
+        fillDirectIndex(s, index);
+    if (col && col->pic)
+        fillDirectScale(s, *col, scale);
+}
+
+/*
+ * Temporal direct prediction: which index in list 0 the picture in a slot has. Per slot for the
+ * top field, the bottom field and whatever is of the kind of the current picture. MBAFF frames
+ * have a second table for macroblocks of the bottom field.
+ */
+void H264Hw::fillDirectIndex(const HwSlice &s, uint8_t *index)
+{
+    const SliceHeader &h = *s.header;
     uint32_t seen = 0;
     for (int i = 0; i < 32; ++i) {
-        uint8_t r = s.refs[0][i];
-        if (r == H264_NO_REF || seen & 1u << (r & 0x7f))
+        uint8_t ref = s.refs[0][i];
+        if (ref == H264_NO_REF)
             continue;
-        seen |= 1u << (r & 0x7f);
-        memset(index + (r & 0x7f) * 4, i, 3);
+        unsigned slot = ref & 0x7f;
+        bool bottom = h.field && ref & H264_REF_BOTTOM;
+        uint32_t bit = 1u << (slot * 2 + bottom);
+        if (seen & bit)
+            continue;
+        seen |= bit;
+        uint8_t *at = index + slot * 4;
+        if (h.mbaff) {
+            at[0] = at[2] = i * 2;
+            at[1] = i * 2 + 1;
+            at[0x41] = i * 2 + 1;
+            at[0x42] = at[0x43] = i * 2;
+        } else if (h.field) {
+            at[bottom] = i;
+            if (bottom == h.bottom)
+                at[2] = i;
+        } else {
+            at[0] = at[1] = at[2] = i;
+        }
     }
-    if (!col || !col->pic)
-        return;
-    int32_t cur = std::min(mCurPoc[0], mCurPoc[1]), to = std::min(col->poc[0], col->poc[1]);
-    for (int i = 0; i <= H264_SLOTS; ++i) {
-        const HwRef &r = mRefs[i < H264_SLOTS ? i : s.refs[0][0] & 0x7f];
-        if (!r.pic)
-            continue;
-        int16_t v = r.longTerm ? 0x100 : distScale(cur, std::min(r.poc[0], r.poc[1]), to);
-        scale[i * 4] = v;
-        if (i < H264_SLOTS)
-            scale[i * 4 + 1] = scale[i * 4 + 2] = v;
+}
+
+/* And how far away it is, the same way. MBAFF: for top field, bottom field and frame blocks. */
+void H264Hw::fillDirectScale(const HwSlice &s, const HwRef &col, int16_t *scale)
+{
+    const SliceHeader &h = *s.header;
+    for (int table = 0; table < (h.mbaff ? 3 : 1); ++table, scale += 0x84 / 2) {
+        bool frame = h.mbaff ? table == 2 : !h.field, bottom = h.mbaff ? table == 1 : h.bottom;
+        int32_t cur, to;
+        if (frame) {
+            cur = std::min(mCurPoc[0], mCurPoc[1]);
+            to = col.framePoc();
+        } else {
+            cur = mCurPoc[bottom];
+            to = col.poc[h.mbaff ? bottom : !!(s.refs[1][0] & H264_REF_BOTTOM)];
+        }
+        for (int i = 0; i < H264_SLOTS; ++i) {
+            const HwRef &r = mRefs[i];
+            if (!r.pic)
+                continue;
+            for (int k = 0; k < 3; ++k) {
+                int32_t from = frame ? r.framePoc() : r.poc[k == 2 ? bottom : k];
+                scale[i * 4 + k] = r.longTerm ? 0x100 : distScale(cur, from, to);
+            }
+        }
+        uint8_t first = s.refs[0][0];
+        const HwRef &r = mRefs[first & 0x7f];
+        int32_t from = h.field ? r.poc[!!(first & H264_REF_BOTTOM)] : r.framePoc();
+        scale[H264_SLOTS * 4] = r.longTerm ? 0x100 : distScale(cur, from, to);
     }
 }
 
@@ -683,9 +745,11 @@ bool H264Hw::decode(const HwSlice &s)
     if (col && col->pic) {
         if (col->longTerm)
             ctl |= CTL_COL_LONG;
-        int32_t cur = std::min(mCurPoc[0], mCurPoc[1]);
-        if (abs(col->poc[0] - cur) >= abs(col->poc[1] - cur))
-            ctl |= CTL_COL_TOP;
+        /* which field of it: the nearer one for a frame, that of the block for MBAFF frames */
+        int32_t cur = curPoc(h);
+        if (h.field ? col->mbaff && h.bottom :
+                      abs(col->poc[0] - cur) >= abs(col->poc[1] - cur))
+            ctl |= CTL_COL_BOTTOM;
     }
     if (!s.sps->chromaFormat)
         ctl |= CTL_MONOCHROME;
@@ -761,10 +825,12 @@ bool H264Hw::decode(const HwSlice &s)
     write(SINT_QP, h.qp);
     write(SINT_STRM_STAT, 0x300);
     write(SINT_TOP_BASE, mTopContext->phys);
-    uint32_t x = h.firstMb % mMbWidth, y = h.firstMb / mMbWidth;
+    uint32_t x = h.firstMb % mMbWidth, y = h.firstMb / mMbWidth << h.mbaff;
     write(SINT_CTX_INIT, (h.mbaff ? (mMbWidth - 1) * 0x20000 + 0x1010000 : (mMbWidth - 1) << 16) |
                          x | y << 8);
-    write(SINT_CTL, (ctl & ~CTL_TYPE) | CTL_FIRST);
+    /* MBAFF frames start with a top field, if with any */
+    uint32_t run = (ctl & ~CTL_TYPE) | (h.mbaff ? CTL_TOP_FIELD : 0);
+    write(SINT_CTL, run | CTL_FIRST);
     read(SINT_STRM_STAT);
 
     uint32_t *data = (uint32_t *)job->program->virt;
@@ -782,7 +848,7 @@ bool H264Hw::decode(const HwSlice &s)
     launch->registerSize = (mRegs.size() + 1) * 4;
     launch->dataOut = job->program->phys + 0x3000;
     launch->regs[1] = 0x1b000000;
-    launch->regs[2] = ctl & ~(CTL_TYPE | CTL_FIRST);
+    launch->regs[2] = run & ~CTL_FIRST;
     launch->regMask[0] = 6;
     msg[sizeof(VceLaunch) / 4] = mRegs.size() / 2;
     std::copy(mRegs.begin(), mRegs.end(), msg.begin() + sizeof(VceLaunch) / 4 + 1);
