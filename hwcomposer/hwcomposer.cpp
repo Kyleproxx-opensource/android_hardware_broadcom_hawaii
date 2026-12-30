@@ -208,9 +208,6 @@ static int hwc_prepare(hwc_composer_device_1_t *dev, size_t numDisplays,
 
 static uint32_t layerTransform(const hwc_context_t *ctx, const hwc_layer_1_t &l) {
     uint32_t t = l.transform & (HAL_TRANSFORM_FLIP_H | HAL_TRANSFORM_FLIP_V | HAL_TRANSFORM_ROT_90);
-    /* the GPU renders bottom up */
-    if (((const private_handle_t *)l.handle)->usage & USAGE_SINGLE_IMAGE)
-        t ^= HAL_TRANSFORM_FLIP_V;
     if (ctx->fb.rotated)
         t ^= HAL_TRANSFORM_ROT_180;
     return t;
@@ -221,9 +218,9 @@ static uint32_t clampLow(int v) {
 }
 
 static void drawLayer(hwc_context_t *ctx, hwc_layer_1_t &l, HwImgBuf *buf, HwImgOp *op) {
-    uint32_t bottomUp = 0;
+    uint32_t singleImage;
     ctx->gralloc->setupImgBuf((private_handle_t *)l.handle, ctx->composer->getInterlock(), &buf,
-            &bottomUp);
+            &singleImage);
 
     uint32_t x, y, width, height;
     buf->getCropRect(&x, &y, &width, &height);
@@ -232,10 +229,7 @@ static void drawLayer(hwc_context_t *ctx, hwc_layer_1_t &l, HwImgBuf *buf, HwImg
     /* unsigned on purpose, bogus negative values select the whole buffer */
     uint32_t right = uint32_t(c.right) < width ? c.right : width;
     uint32_t bottom = uint32_t(c.bottom) < height ? c.bottom : height;
-    if (bottomUp)
-        buf->setCropRect(left, height - bottom, right, height - top);
-    else
-        buf->setCropRect(left, top, right, bottom);
+    buf->setCropRect(left, top, right, bottom);
 
     hwc_rect_t d = l.displayFrame;
     if (ctx->fb.rotated) {
