@@ -172,7 +172,7 @@ static int out_start_locked(struct stream_out *out)
     };
     speaker_init(&out->speaker, OUT_RATE);
     select_output(out->dev);
-    out->pcm = pcm_open(CARD, PCM_DEVICE, PCM_OUT, &config);
+    out->pcm = pcm_open(CARD, PCM_DEVICE, PCM_OUT | PCM_MONOTONIC, &config);
     if (!out->pcm || !pcm_is_ready(out->pcm)) {
         ALOGE("cannot open playback: %s", out->pcm ? pcm_get_error(out->pcm) : "no memory");
         if (out->pcm)
