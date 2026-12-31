@@ -374,13 +374,14 @@ bool H264DecoderComponent::toScreen(const H264Frame &f, const native_handle_t *h
 
 void H264DecoderComponent::toRows(const H264Frame &f, Rows *r)
 {
-    /* the converter wants rows of a multiple of 32 */
+    /* the converter wants all planes and rows to start at a multiple of 32 */
     const uint32_t width = ALIGN_UP(f.cropLeft + f.cropWidth, 2u);
     r->height = ALIGN_UP(f.cropTop + f.cropHeight, 2u);
+    r->rows = ALIGN_UP(r->height, 4u);
     r->stride = ALIGN_UP(width, 32u);
     r->ok = false;
     r->serial = ++mSerial;
-    const uint32_t size = ALIGN_UP(r->stride * r->height * 3 / 2, 4096u);
+    const uint32_t size = ALIGN_UP(r->stride * r->rows * 3 / 2, 4096u);
     if (!r->done)
         r->done = mm_open(0 /* only to wait for others */, mmCallback, NULL);
     if (!r->done)
@@ -406,7 +407,7 @@ void H264DecoderComponent::toRows(const H264Frame &f, Rows *r)
     HwMemHandle *mem = new WrapMemHandle(r->mem->phys, r->mem->virt, r->mem->size);
     dst->setMemHandle(mem);
     mem->release();
-    dst->setGeometry(r->stride, r->height);
+    dst->setGeometry(r->stride, r->rows);
     dst->setFormat(FMT_YUV420P, LAYOUT_LINEAR, 3);
     HwImgOp *op = HwImgOp::create();
     op->setRect(0, 0, width, r->height);
@@ -434,7 +435,7 @@ bool H264DecoderComponent::toMemory(const H264Frame &f, uint8_t *out)
             for (uint32_t y = 0; y < r.height / d; ++y)
                 memcpy(out + y * (outStride / d), in + y * (r.stride / d), width / d);
         }
-        in += r.stride / d * (r.height / d);
+        in += r.stride / d * (r.rows / d);
         out += outStride / d * (outHeight / d);
     }
     return true;

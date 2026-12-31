@@ -61,6 +61,7 @@ private:
         ion_buffer *mem;
         mm_context *done;       /* comes after the conversion */
         uint32_t stride, height;
+        uint32_t rows;              /* there may be more than height */
         bool ok;                /* conversion was started */
         uint32_t serial;
     };
