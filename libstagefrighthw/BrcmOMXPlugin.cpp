@@ -15,6 +15,7 @@
  */
 
 #include "BrcmOMXPlugin.h"
+#include "H264DecoderComponent.h"
 
 #include <dlfcn.h>
 #include <string.h>
@@ -22,6 +23,7 @@
 #include <map>
 #include <string>
 #include <mutex>
+#include <set>
 
 #include <system/graphics.h>
 #include <OMX_Component.h>
@@ -49,18 +51,14 @@ namespace android {
  *  - OMX_IndexConfigPriority / OMX_IndexConfigOperatingRate and
  *    OMX_IndexParamConsumerUsageBits are unknown to the component.
  *  - metadata buffer modes are not supported on the decoder output port.
- *  - the h264 hardware decoder needs at least a 720p sized input buffer.
  */
 
 namespace {
-
-const OMX_U32 kH264HwMinInputSize = (1280 * 720 * 3) / 2;
 
 struct OrigFuncs {
     std::string name;
     bool isVideoDecoder;
     bool isVideoEncoder;
-    bool isH264HwDecoder;
     int nativeBuffersIndex;     // of enableAndroidNativeBuffers, 0 if unknown
     bool nativeOutput;          // output port uses gralloc buffers
     OMX_ERRORTYPE (*GetParameter)(OMX_HANDLETYPE, OMX_INDEXTYPE, OMX_PTR);
@@ -71,6 +69,7 @@ struct OrigFuncs {
 
 std::mutex gLock;
 std::map<OMX_HANDLETYPE, OrigFuncs> gComponents;
+std::set<OMX_COMPONENTTYPE *> gOwn;        // those that don't come from Broadcom's library
 
 bool lookup(OMX_HANDLETYPE h, OrigFuncs *out) {
     std::lock_guard<std::mutex> l(gLock);
@@ -116,9 +115,6 @@ OMX_ERRORTYPE hookGetParameter(OMX_HANDLETYPE h, OMX_INDEXTYPE idx, OMX_PTR p) {
                         ? (OMX_COLOR_FORMATTYPE)HAL_PIXEL_FORMAT_YV12
                         : OMX_COLOR_FormatYUV420Planar;
             }
-        } else if (def->eDomain == OMX_PortDomainVideo && def->eDir == OMX_DirInput
-                && o.isH264HwDecoder && def->nBufferSize < kH264HwMinInputSize) {
-            def->nBufferSize = kH264HwMinInputSize;
         } else if (def->eDomain == OMX_PortDomainVideo && o.isVideoEncoder
                 && def->format.video.eColorFormat == OMX_COLOR_FormatYCbYCr) {
             def->format.video.eColorFormat = OMX_COLOR_FormatYUV420Planar;
@@ -145,10 +141,6 @@ OMX_ERRORTYPE hookSetParameter(OMX_HANDLETYPE h, OMX_INDEXTYPE idx, OMX_PTR p) {
             if (def->format.video.eColorFormat == OMX_COLOR_FormatYCbYCr
                     || def->format.video.eColorFormat == (OMX_COLOR_FORMATTYPE)HAL_PIXEL_FORMAT_YV12) {
                 def->format.video.eColorFormat = OMX_COLOR_FormatYUV420Planar;
-            }
-            if (def->eDir == OMX_DirInput && o.isH264HwDecoder
-                    && def->nBufferSize < kH264HwMinInputSize) {
-                def->nBufferSize = kH264HwMinInputSize;
             }
         }
     }
@@ -198,7 +190,6 @@ void installHooks(const char *name, OMX_COMPONENTTYPE *c) {
     o.name = name;
     o.isVideoDecoder = strstr(name, ".decoder") != NULL;
     o.isVideoEncoder = strstr(name, ".encoder") != NULL;
-    o.isH264HwDecoder = strncmp(name, "OMX.brcm.video.h264.hw.decoder", 30) == 0;
     o.nativeOutput = false;
     OMX_INDEXTYPE index;
     o.nativeBuffersIndex = c->GetExtensionIndex((OMX_HANDLETYPE)c,
@@ -279,6 +270,19 @@ OMX_ERRORTYPE BrcmOMXPlugin::makeComponentInstance(
         const OMX_CALLBACKTYPE *callbacks,
         OMX_PTR appData,
         OMX_COMPONENTTYPE **component) {
+    if (!strcmp(name, H264DecoderComponent::kName)) {
+        sp<SoftOMXComponent> codec =
+                new H264DecoderComponent(name, callbacks, appData, component);
+        OMX_ERRORTYPE err = codec->initCheck();
+        if (err != OMX_ErrorNone) {
+            codec->prepareForDestruction();
+            return err;
+        }
+        codec->incStrong(this);
+        std::lock_guard<std::mutex> l(gLock);
+        gOwn.insert(*component);
+        return OMX_ErrorNone;
+    }
     if (mLibHandle == NULL) {
         return OMX_ErrorUndefined;
     }
@@ -295,6 +299,17 @@ OMX_ERRORTYPE BrcmOMXPlugin::makeComponentInstance(
 
 OMX_ERRORTYPE BrcmOMXPlugin::destroyComponentInstance(
         OMX_COMPONENTTYPE *component) {
+    bool own;
+    {
+        std::lock_guard<std::mutex> l(gLock);
+        own = gOwn.erase(component);
+    }
+    if (own) {
+        SoftOMXComponent *codec = (SoftOMXComponent *)component->pComponentPrivate;
+        codec->prepareForDestruction();
+        codec->decStrong(this);
+        return OMX_ErrorNone;
+    }
     if (mLibHandle == NULL) {
         return OMX_ErrorUndefined;
     }
@@ -307,8 +322,13 @@ OMX_ERRORTYPE BrcmOMXPlugin::enumerateComponents(
         OMX_STRING name,
         size_t size,
         OMX_U32 index) {
+    if (index == 0) {
+        strlcpy(name, H264DecoderComponent::kName, size);
+        return OMX_ErrorNone;
+    }
+    --index;
     if (mLibHandle == NULL) {
-        return OMX_ErrorUndefined;
+        return OMX_ErrorNoMore;
     }
 
     return (*mComponentNameEnum)(name, size, index);
@@ -318,6 +338,10 @@ OMX_ERRORTYPE BrcmOMXPlugin::getRolesOfComponent(
         const char *name,
         Vector<String8> *roles) {
     roles->clear();
+    if (!strcmp(name, H264DecoderComponent::kName)) {
+        roles->push(String8(H264DecoderComponent::kRole));
+        return OMX_ErrorNone;
+    }
 
     if (mLibHandle == NULL) {
         return OMX_ErrorUndefined;
