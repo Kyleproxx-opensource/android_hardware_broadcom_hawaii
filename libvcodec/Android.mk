@@ -5,15 +5,18 @@
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
-LOCAL_SRC_FILES := H264Syntax.cpp H264Hw.cpp H264Decoder.cpp
+LOCAL_SRC_FILES := \
+    H264Syntax.cpp H264Hw.cpp H264Decoder.cpp \
+    Mpeg4Syntax.cpp Mpeg4Decoder.cpp \
+    VceHw.cpp
 LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
 LOCAL_CLANG := true
-LOCAL_MODULE := libhawaii_h264dec
+LOCAL_MODULE := libhawaii_vdec
 LOCAL_MODULE_TAGS := optional
 include $(BUILD_STATIC_LIBRARY)
 
 include $(CLEAR_VARS)
-LOCAL_SRC_FILES := H264Encoder.cpp RateControl.cpp
+LOCAL_SRC_FILES := H264Encoder.cpp RateControl.cpp VceHw.cpp
 LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
 LOCAL_CLANG := true
 LOCAL_MODULE := libhawaii_h264enc

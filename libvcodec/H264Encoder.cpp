@@ -7,7 +7,6 @@
  */
 #define LOG_TAG "h264enc"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,10 +17,9 @@
 #include "../gralloc/WrapMemHandle.h"
 #include "../libuip/formats.h"
 #include "H264Encoder.h"
+#include "VceHw.h"
 
 /* include/linux/broadcom/mm_fw_usr_ifc.h */
-#define MM_H264                 3
-#define MM_JOB_STATUS_SUCCESS   8
 #define H264_CME_JOB            0x67000001
 #define H264_VCE_ENC_SLICE_JOB  0x67030002
 
@@ -74,21 +72,11 @@ static_assert(sizeof(EncodeJob) == 1432, "EncodeJob");
 
 #define FLAG_P          0x20000
 
-/* registers; names from the kernel's mach/rdb/brcm_rdb_h264.h, others are ours */
-#define MAINCTL         0x000100
-#define FRAMESIZE       0x000104
+/* more registers; names from the kernel's mach/rdb/brcm_rdb_h264.h, others are ours */
 #define WPRD_CTL        0x000340
-#define DBLK_OUT        0x000724
 #define WEIGHTS         0x003000
-#define SINT_VEC_REFPIC 0x008064
+#define ENC_VEC_REFPIC 0x008064
 #define SINT_OPIC_BASE  0x0080c0
-#define SDPARAM         0x040804
-#define SDSTRIPE        0x040900
-#define SDPICTBASE      0x040c00    /* luma and chroma: source, reference, result */
-#define VCCNTL          0x4408b0
-#define VCCNTLFME       0x4408c4
-#define VCCACHECTL      0x4408cc
-#define VCCACHESETUP    0x4408d8
 #define ENC_FRAME       0x500100
 #define ENC_FRAME_MPEG  0x500104
 #define SG_ADDR         0x500e08
@@ -128,9 +116,6 @@ static_assert(sizeof(EncodeJob) == 1432, "EncodeJob");
 
 #define LOG2_MAX_FRAME_NUM  8
 #define INIT_QP             26
-
-/* not cached: written once by the CPU, or not at all */
-#define ION_CODEC   (ION_FLAG_HEAP_SELECT | ION_FLAG_USER_MAP | ION_FLAG_WRITECOMBINE)
 
 class H264Encoder::Bits {
 public:
@@ -175,22 +160,6 @@ static void appendEscaped(std::vector<uint8_t> *out, const uint8_t *data, size_t
     }
 }
 
-static void drop(ion_buffer **buf)
-{
-    if (*buf)
-        ion_free_buffer(*buf);
-    *buf = NULL;
-}
-
-static bool reserve(ion_buffer **buf, uint32_t size, uint32_t flags = 0)
-{
-    if (*buf && (*buf)->size >= size)
-        return true;
-    drop(buf);
-    *buf = ion_alloc_buffer(ALIGN_UP(size, 4096u), 0, 0, ION_CODEC | flags);
-    return *buf;
-}
-
 /* ---- set up ---- */
 
 H264Encoder::H264Encoder() :
@@ -210,16 +179,16 @@ H264Encoder::~H264Encoder()
         mm_close(mMotion);
     if (mCodec)
         mm_close(mCodec);
-    drop(&mProgram);
-    drop(&mStream);
+    ionDrop(&mProgram);
+    ionDrop(&mStream);
     for (ion_buffer *&b : mSource)
-        drop(&b);
+        ionDrop(&b);
     for (ion_buffer *&b : mVectors)
-        drop(&b);
+        ionDrop(&b);
     for (ion_buffer *&b : mSmall)
-        drop(&b);
+        ionDrop(&b);
     for (ion_buffer *&b : mCoded)
-        drop(&b);
+        ionDrop(&b);
 }
 
 /* the kernel gives the status in place of the type, and the job back with its results */
@@ -236,19 +205,8 @@ void H264Encoder::jobDone(void *cookie, uint32_t status, uint32_t id, void *data
 
 bool H264Encoder::init(const char *path)
 {
-    mFirmware.resize((VCE_DATA_SIZE + VCE_CODE_SIZE) / 4);
-    FILE *f = fopen(path, "re");
-    if (!f) {
-        ALOGE("cannot open %s", path);
+    if (!loadFirmware(path, VCE_DATA_SIZE + VCE_CODE_SIZE, &mFirmware))
         return false;
-    }
-    size_t got = fread(&mFirmware[0], 4, mFirmware.size(), f);
-    bool whole = got == mFirmware.size() && fgetc(f) == EOF;
-    fclose(f);
-    if (!whole) {
-        ALOGE("%s has the wrong size", path);
-        return false;
-    }
     mMotion = mm_open(MM_H264, jobDone, this);
     mCodec = mm_open(MM_H264, jobDone, this);
     if (!mMotion || !mCodec || !mIsp) {
@@ -256,7 +214,7 @@ bool H264Encoder::init(const char *path)
         return false;
     }
     /* data and code, and where the data goes afterwards */
-    if (!reserve(&mProgram, 0x4000))
+    if (!ionReserve(&mProgram, 0x4000))
         return false;
     memcpy(mProgram->virt, &mFirmware[0], VCE_DATA_SIZE + VCE_CODE_SIZE);
     return true;
@@ -284,22 +242,23 @@ bool H264Encoder::configure(unsigned width, unsigned height)
 
     const unsigned size = (mMbWidth + 7) / 8 * mStripe;
     const unsigned small = (mMbWidth + 3) / 4 * mSmallStripe;
-    if (!reserve(&mStream, std::max(mMbWidth * mMbHeight * 384, 0x40000u) + STREAM_RESERVE))
+    if (!ionReserve(&mStream, std::max(mMbWidth * mMbHeight * 384, 0x40000u) + STREAM_RESERVE))
         return false;
     for (int i = 0; i < kPrepared; ++i) {
         /* the arguments of the program come behind the vectors */
-        if (!reserve(&mSource[i], size) || !reserve(&mVectors[i], mVectorStride * mMbHeight + 64))
+        if (!ionReserve(&mSource[i], size) || !ionReserve(&mVectors[i], mVectorStride * mMbHeight +
+                64))
             return false;
         uint32_t *args = (uint32_t *)(mVectors[i]->virt + mVectorStride * mMbHeight);
         args[0] = 3;
         args[1] = 0;
     }
     for (ion_buffer *&b : mSmall)
-        if (!reserve(&b, small))
+        if (!ionReserve(&b, small))
             return false;
     for (ion_buffer *&b : mCoded)
         /* the cache of the chip sees one window of 256 MB */
-        if (!reserve(&b, size, ION_FLAG_256M))
+        if (!ionReserve(&b, size, ION_FLAG_256M))
             return false;
     return true;
 }
@@ -546,7 +505,7 @@ bool H264Encoder::codePicture(bool key, unsigned qp)
     j.write(CMB_SETTINGS, key ? 0x5 : 0xf);
     j.write(CMB_CTL, (blocks - 1) << 16);
     j.write(MINI_CABAC_AUX, 0x10000);
-    j.write(SINT_VEC_REFPIC, 1);
+    j.write(ENC_VEC_REFPIC, 1);
     j.write(SINT_OPIC_BASE, 0x100);
     j.write(DBLK_OUT, 2);
     j.write(ENC_FRAME, size);

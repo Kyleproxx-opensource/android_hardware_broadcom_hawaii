@@ -7,7 +7,6 @@
  */
 #define LOG_TAG "h264dec"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,11 +19,7 @@
 #include "H264CabacInit.h"
 
 /* include/linux/broadcom/mm_fw_usr_ifc.h */
-#define MM_H264                 3
-#define MM_JOB_STATUS_SUCCESS   8
 #define H264_CABAC_DEC_JOB      0x67020002
-#define H264_VCE_DEC_SLICE_JOB  0x67030003
-#define H264_VCE_RESET_JOB      0x67030004
 
 struct CabacJob {
     uint32_t highestContext;
@@ -37,60 +32,18 @@ struct CabacJob {
     uint32_t endian;
 };
 
-struct VceLaunch {
-    uint32_t dataSize, data;
-    uint32_t codeSize, code;
-    uint32_t start, final;
-    uint32_t endCode, stopReason;
-    uint32_t registerSize;      /* of the register list behind this */
-    uint32_t dataOut;           /* the data is written here in the end */
-    uint32_t regs[64];
-    uint32_t regMask[2];
-};
-static_assert(sizeof(VceLaunch) == 0x130, "VceLaunch");
-
 /* the program */
 #define VCE_DATA_SIZE   1472
 #define VCE_CODE_SIZE   7252
 #define VCE_START       0xf48
 #define VCE_END         0xc0000007
 
-/* registers; names from the kernel's mach/rdb/brcm_rdb_h264.h */
-#define MAINCTL         0x000100
-#define FRAMESIZE       0x000104
-#define STATUS          0x000110
+/* more registers */
 #define WPRD_CTL        0x000340
 #define SCALING_4X4     0x000400
 #define SCALING_8X8     0x000500
-#define DBLK_OUT        0x000724
-#define DBLK_OFFSET     0x000730
-#define SINT_DMA_ADDR   0x000c00
-#define SINT_DMA_LEN    0x000c04
-#define SINT_DMA_BASE   0x000c08
-#define SINT_DMA_END    0x000c0c
-#define SINT_STRM_POS   0x000c10
-#define SINT_STRM_STAT  0x000c14
-#define SINT_STRM_BITS  0x000c1c
-#define SINT_GET_SYMB   0x000c20
-#define SINT_VEC_MBTYPE 0x000c30
-#define SINT_VEC_REFPIC 0x000c64
-#define SINT_CTL_AUX    0x000c74
-#define SINT_CTL        0x000c80
 #define SINT_QP         0x000c8c
-#define SINT_TOP_BASE   0x000c90
-#define SINT_DIRCTX_WR  0x000c94
-#define SINT_CTX_INIT   0x000cb0
-#define SINT_REF_MAP    0x000cc0
 #define WEIGHTS         0x003000
-#define SDPARAM         0x040804
-#define SDSTRIPE        0x040900    /* 4 bytes per 8 pictures */
-#define SDPICTBASE      0x040c00    /* luma and chroma address per picture */
-#define VCCNTL          0x4408b0
-#define VCCNTLFME       0x4408c4
-#define VCCACHECTL      0x4408cc
-#define VCCACHESETUP    0x4408d8
-
-#define CUR_PICTURE     16          /* its number among the picture addresses */
 
 /* SINT_CTL, and the program's idea of a slice */
 #define CTL_B           (0u << 0)
@@ -129,31 +82,12 @@ static_assert(sizeof(VceLaunch) == 0x130, "VceLaunch");
 
 #define TOP_CONTEXT_SIZE    0x8000
 
-/* not cached: written once by the CPU, or not at all */
-#define ION_CODEC   (ION_FLAG_HEAP_SELECT | ION_FLAG_USER_MAP | ION_FLAG_WRITECOMBINE)
-
-static void drop(ion_buffer **buf)
-{
-    if (*buf)
-        ion_free_buffer(*buf);
-    *buf = NULL;
-}
-
-static bool reserve(ion_buffer **buf, uint32_t size)
-{
-    if (*buf && (*buf)->size >= size)
-        return true;
-    drop(buf);
-    *buf = ion_alloc_buffer(ALIGN_UP(size, 4096u), 0, 0, ION_CODEC);
-    return *buf;
-}
-
 /* ---- set up ---- */
 
 H264Hw::H264Hw() :
     mVce(NULL), mCabac(NULL), mTopContext(NULL), mCabacMem(NULL), mJobs(), mJob(0),
-    mMbWidth(0), mMbHeight(0), mLuma(0), mStripe(0), mColumns(0), mPictureSize(0), mMotionSize(0),
-    mCur(NULL), mCurReference(false), mRefs(), mSlices(0), mConcealRef(0), mFlushFirst(false),
+    mMbWidth(0), mMbHeight(0), mCur(NULL), mCurReference(false), mRefs(), mSlices(0),
+            mConcealRef(0), mFlushFirst(false),
     mFailed(0)
 {
 }
@@ -165,12 +99,12 @@ H264Hw::~H264Hw()
     if (mCabac)
         mm_close(mCabac);
     for (Job &j : mJobs) {
-        drop(&j.program);
-        drop(&j.stream);
-        drop(&j.bins);
+        ionDrop(&j.program);
+        ionDrop(&j.stream);
+        ionDrop(&j.bins);
     }
-    drop(&mTopContext);
-    drop(&mCabacMem);
+    ionDrop(&mTopContext);
+    ionDrop(&mCabacMem);
 }
 
 /* status is one of the kernel's mm_job_status_e */
@@ -184,27 +118,15 @@ void H264Hw::jobDone(void *cookie, uint32_t status, uint32_t id, void *)
 
 bool H264Hw::init(const char *path)
 {
-    mFirmware.resize((VCE_DATA_SIZE + VCE_CODE_SIZE) / 4);
-    FILE *f = fopen(path, "re");
-    if (!f) {
-        ALOGE("cannot open %s", path);
+    if (!loadFirmware(path, VCE_DATA_SIZE + VCE_CODE_SIZE, &mFirmware))
         return false;
-    }
-    size_t got = fread(&mFirmware[0], 4, mFirmware.size(), f);
-    bool whole = got == mFirmware.size() && fgetc(f) == EOF;
-    fclose(f);
-    if (!whole) {
-        ALOGE("%s has the wrong size", path);
-        return false;
-    }
-
     mVce = mm_open(MM_H264, jobDone, this);
     mCabac = mm_open(MM_H264, jobDone, this);
     if (!mVce || !mCabac) {
         ALOGE("the video hardware is not there");
         return false;
     }
-    if (!reserve(&mTopContext, TOP_CONTEXT_SIZE) || !reserve(&mCabacMem, CABAC_MEM_SIZE))
+    if (!ionReserve(&mTopContext, TOP_CONTEXT_SIZE) || !ionReserve(&mCabacMem, CABAC_MEM_SIZE))
         return false;
     memset(mTopContext->virt, 0, TOP_CONTEXT_SIZE);
     memset(mCabacMem->virt, 0, CABAC_MEM_SIZE);
@@ -213,52 +135,20 @@ bool H264Hw::init(const char *path)
 
     for (Job &j : mJobs) {
         /* data and code, and where the data goes afterwards */
-        if (!reserve(&j.program, 0x4000))
+        if (!ionReserve(&j.program, 0x4000))
             return false;
         memcpy(j.program->virt, &mFirmware[0], VCE_DATA_SIZE + VCE_CODE_SIZE);
     }
     return true;
 }
 
-bool H264Hw::configure(const Sps &sps)
+void H264Hw::configure(const Sps &sps)
 {
     wait();
     mMbWidth = sps.mbWidth;
     mMbHeight = sps.mbHeight;
-    unsigned height = mMbHeight * 16;
-    mLuma = stripeLuma(128, height);
-    mStripe = stripeSize(128, height);
-    mColumns = (mMbWidth * 16 + 127) / 128;
-    mPictureSize = mColumns * mStripe;
-    if (height > 1344) {
-        /* what libuip expects for tall pictures: the luma of all columns, then their chroma */
-        mStripe = mLuma | 4096;
-        mLuma = mStripe * mColumns;
-        mPictureSize = mLuma * 2;
-    }
     /* 80 bytes per macroblock, rows go in pairs */
-    mMotionSize = mMbWidth * ((mMbHeight + 1) & ~1) * 0x50;
-    return true;
-}
-
-HwPicture *H264Hw::allocPicture()
-{
-    HwPicture *pic = new HwPicture();
-    /* the cache of the chip sees one window of 256 MB */
-    pic->yuv = ion_alloc_buffer(mPictureSize, 0, 0, ION_CODEC | ION_FLAG_256M);
-    pic->motion = ion_alloc_buffer(ALIGN_UP(mMotionSize, 4096u), 0, 0, ION_CODEC);
-    if (!pic->yuv || !pic->motion) {
-        freePicture(pic);
-        return NULL;
-    }
-    return pic;
-}
-
-void H264Hw::freePicture(HwPicture *pic)
-{
-    drop(&pic->yuv);
-    drop(&pic->motion);
-    delete pic;
+    mMemory.configure(mMbWidth, mMbHeight, mMbWidth * ((mMbHeight + 1) & ~1) * 0x50);
 }
 
 /* ---- pictures ---- */
@@ -276,10 +166,8 @@ void H264Hw::beginPicture(const HwPicture *cur, const int32_t poc[2], bool refer
 
 void H264Hw::endPicture()
 {
-    if (!mSlices)
-        return;
-    uint32_t dummy = 0;
-    mm_write(mVce, NULL, NULL, 0, H264_VCE_RESET_JOB, sizeof(dummy), &dummy);
+    if (mSlices)
+        vceEndPicture(mVce);
 }
 
 void H264Hw::wait()
@@ -300,58 +188,17 @@ H264Hw::Job *H264Hw::nextJob()
 
 /* ---- registers ---- */
 
-void H264Hw::write(uint32_t reg, uint32_t value)
-{
-    mRegs.push_back(reg | 1u << 31);
-    mRegs.push_back(value);
-}
-
-/* the kernel waits for some bits when it reads them after certain writes */
-void H264Hw::read(uint32_t reg)
-{
-    mRegs.push_back(reg);
-    mRegs.push_back(0);
-}
-
-void H264Hw::resetStream()
-{
-    write(SINT_STRM_STAT, 0x10300);
-    read(SINT_STRM_STAT);
-}
-
-static uint32_t stripeFormat(unsigned lines)
-{
-    return lines << 16 | lines << 2 | 1;
-}
-
 void H264Hw::openPicture(const HwSlice &s)
 {
-    read(SDPARAM);
-    write(SDPARAM, 0x10000000);
-    write(MAINCTL, 0);
-    write(VCCNTL, 0);
-    write(VCCNTLFME, 0x700);
-    write(VCCACHECTL, 0);
-    write(VCCACHESETUP, 0x12);
-    read(MAINCTL);
-    write(MAINCTL, 1);
-    write(SINT_CTL, CTL_FIRST);
-    write(SINT_VEC_MBTYPE, 0);
-    write(SINT_DIRCTX_WR, 0);
-    write(SINT_STRM_STAT, 0x100);
-    write(SINT_CTL_AUX, 0);
-    write(SINT_VEC_REFPIC, 0);
-
-    write(SDSTRIPE + CUR_PICTURE / 8 * 4, stripeFormat(stride()));
-    write(SDPICTBASE + CUR_PICTURE * 8, mCur->yuv->phys);
-    write(SDPICTBASE + CUR_PICTURE * 8 + 4, mCur->yuv->phys + mLuma);
-    write(FRAMESIZE, mMbWidth << 4 | mMbHeight << 20);
+    mRegs.openPicture(0);
+    mRegs.setPicture(CUR_PICTURE, mMemory, *mCur);
+    mRegs.write(FRAMESIZE, mMbWidth << 4 | mMbHeight << 20);
     const int8_t *offset = s.pps->chromaQpOffset;
     uint32_t main = (offset[0] & 0x1f) << 16;
     if (offset[0] != offset[1])
         main |= 1u << 31 | (offset[1] & 0x1f) << 24;
-    write(MAINCTL, main);
-    write(SINT_VEC_REFPIC, 6);
+    mRegs.write(MAINCTL, main);
+    mRegs.write(SINT_VEC_REFPIC, 6);
 
     if (s.pps->scaling) {
         const uint8_t *lists[2] = { s.pps->lists.m4x4[0], s.pps->lists.m8x8[0] };
@@ -361,7 +208,7 @@ void H264Hw::openPicture(const HwSlice &s)
             for (size_t i = 0; i < sizes[k]; i += 4) {
                 uint32_t v;
                 memcpy(&v, lists[k] + i, 4);
-                write(regs[k] + i, __builtin_bswap32(v));
+                mRegs.write(regs[k] + i, __builtin_bswap32(v));
             }
         }
     }
@@ -379,12 +226,10 @@ void H264Hw::setRefs(const HwSlice &s)
         if (!(used & 1u << i) || !mRefs[i].pic)
             continue;
         uint32_t phys = mRefs[i].pic->yuv->phys;
-        write(SDSTRIPE + i / 8 * 4, stripeFormat(stride()));
         if (!window)
-            write(VCCACHECTL, phys & 0xf0000000);
+            mRegs.write(VCCACHECTL, phys & 0xf0000000);
         window = true;
-        write(SDPICTBASE + i * 8, phys);
-        write(SDPICTBASE + i * 8 + 4, phys + mLuma);
+        mRegs.setPicture(i, mMemory, *mRefs[i].pic);
     }
 }
 
@@ -409,7 +254,7 @@ void H264Hw::setWeights(const HwSlice &s, uint32_t ctl)
             for (uint32_t n = 1; n < 128; ++n) {
                 uint32_t v = (0x4000 + n / 2) / n;
                 if (n & 1)
-                    write(WEIGHTS + n / 2 * 4, half << 16 | v);
+                    mRegs.write(WEIGHTS + n / 2 * 4, half << 16 | v);
                 half = v;
             }
             int32_t cur = curPoc(h);
@@ -423,8 +268,8 @@ void H264Hw::setWeights(const HwSlice &s, uint32_t ctl)
                     lo = distance(cur, r.poc[0]) << 16 | distance(cur, r.poc[1]);
                     hi = distance(cur, r.framePoc()) << 16;
                 }
-                write(WEIGHTS + 0x100 + i * 8, lo);
-                write(WEIGHTS + 0x104 + i * 8, hi);
+                mRegs.write(WEIGHTS + 0x100 + i * 8, lo);
+                mRegs.write(WEIGHTS + 0x104 + i * 8, hi);
             }
         }
         uint32_t fields = 0;
@@ -432,24 +277,24 @@ void H264Hw::setWeights(const HwSlice &s, uint32_t ctl)
             int32_t first = std::min(mCurPoc[0], mCurPoc[1]);
             fields = ((mCurPoc[1] - first) & 0xff) << 16 | (mCurPoc[0] - first) << 24;
         }
-        write(WPRD_CTL, fields | 0x5512);
+        mRegs.write(WPRD_CTL, fields | 0x5512);
         return;
     }
     if (!(ctl & CTL_WEIGHTS)) {
-        write(WPRD_CTL, 0);
+        mRegs.write(WPRD_CTL, 0);
         return;
     }
     for (int l = 0; l < 2; ++l) {
         for (int i = 0; i < 32; ++i) {
             const Weight &w = h.weights[l][i];
             uint32_t reg = WEIGHTS + (l * 32 + i) * 8;
-            write(reg, (w.weight[0] & 0x3ff) << 20 | (w.weight[1] & 0x3ff) << 10 |
+            mRegs.write(reg, (w.weight[0] & 0x3ff) << 20 | (w.weight[1] & 0x3ff) << 10 |
                        (w.weight[2] & 0x3ff));
-            write(reg + 4, (w.offset[0] & 0x3ff) << 20 | (w.offset[1] & 0x3ff) << 10 |
+            mRegs.write(reg + 4, (w.offset[0] & 0x3ff) << 20 | (w.offset[1] & 0x3ff) << 10 |
                            (w.offset[2] & 0x3ff));
         }
     }
-    write(WPRD_CTL, h.lumaDenom << 8 | h.chromaDenom << 12 | 1);
+    mRegs.write(WPRD_CTL, h.lumaDenom << 8 | h.chromaDenom << 12 | 1);
 }
 
 /* ---- CABAC ---- */
@@ -474,7 +319,7 @@ bool H264Hw::unpackCabac(const HwSlice &s, uint32_t ctl, Job *job, uint32_t *len
     uint32_t mbs = mMbWidth * mMbHeight >> h.field;
     uint32_t size = mbs * 12 + bytes * 2 + std::min(mbs * 5, 0x9600u) + std::min(mbs * 6, 0x9600u);
     size = ALIGN_UP((size * 9 >> 3) + 0x80, 256u);
-    if (!reserve(&job->bins, size))
+    if (!ionReserve(&job->bins, size))
         return false;
 
     uint8_t *virt = mCabacMem->virt;
@@ -769,7 +614,7 @@ bool H264Hw::decode(const HwSlice &s)
         ctl |= CTL_FIRST;
 
     Job *job = nextJob();
-    if (!reserve(&job->stream, s.nal->size() + 256))
+    if (!ionReserve(&job->stream, s.nal->size() + 256))
         return false;
     memcpy(job->stream->virt, &(*s.nal)[0], s.nal->size());
     memset(job->stream->virt + s.nal->size(), 0, 64);
@@ -789,78 +634,75 @@ bool H264Hw::decode(const HwSlice &s)
 
     mRegs.clear();
     if (mFlushFirst) {
-        write(SINT_STRM_STAT, 0x20000);
-        read(SINT_STRM_STAT);
-        read(SINT_STRM_POS);
-        resetStream();
+        mRegs.write(SINT_STRM_STAT, 0x20000);
+        mRegs.read(SINT_STRM_STAT);
+        mRegs.read(SINT_STRM_POS);
+        mRegs.resetStream();
     }
     if (!mSlices) {
         openPicture(s);
-        resetStream();
+        mRegs.resetStream();
     }
     if (h.type != SLICE_I)
         setRefs(s);
-    resetStream();
-    resetStream();
-    write(SINT_DMA_BASE, begin);
-    write(SINT_DMA_END, limit);
-    resetStream();
-    write(SINT_DMA_ADDR, addr);
-    write(SINT_DMA_LEN, length);
+    mRegs.resetStream();
+    mRegs.resetStream();
+    mRegs.write(SINT_DMA_BASE, begin);
+    mRegs.write(SINT_DMA_END, limit);
+    mRegs.resetStream();
+    mRegs.write(SINT_DMA_ADDR, addr);
+    mRegs.write(SINT_DMA_LEN, length);
     if (ctl & CTL_CAVLC) {
-        write(SINT_GET_SYMB, bit);
-        read(SINT_GET_SYMB);
+        mRegs.write(SINT_GET_SYMB, bit);
+        mRegs.read(SINT_GET_SYMB);
     } else {
-        read(SINT_STRM_BITS);
-        read(SINT_STRM_STAT);
-        read(SINT_STRM_BITS);
+        mRegs.read(SINT_STRM_BITS);
+        mRegs.read(SINT_STRM_STAT);
+        mRegs.read(SINT_STRM_BITS);
     }
-    read(STATUS);
-    write(DBLK_OUT, 0x10);
-    write(DBLK_OFFSET, (h.betaOffset & 0x7f) << 9 | (h.alphaOffset & 0x7f) << 1);
+    mRegs.read(STATUS);
+    mRegs.write(DBLK_OUT, 0x10);
+    mRegs.write(DBLK_OFFSET, (h.betaOffset & 0x7f) << 9 | (h.alphaOffset & 0x7f) << 1);
     if (h.type != SLICE_I) {
         for (int pass = 0; pass < 2; ++pass) {
-            read(SINT_VEC_REFPIC);
-            write(SINT_VEC_REFPIC, pass ? 6 : 7);
+            mRegs.read(SINT_VEC_REFPIC);
+            mRegs.write(SINT_VEC_REFPIC, pass ? 6 : 7);
             for (int i = 0; i < 64; i += 4) {
                 uint32_t v;
                 memcpy(&v, &s.refs[i / 32][i % 32], 4);
-                write(SINT_REF_MAP + i, v);
+                mRegs.write(SINT_REF_MAP + i, v);
             }
         }
     }
     setWeights(s, ctl);
-    write(SINT_QP, h.qp);
-    write(SINT_STRM_STAT, 0x300);
-    write(SINT_TOP_BASE, mTopContext->phys);
+    mRegs.write(SINT_QP, h.qp);
+    mRegs.write(SINT_STRM_STAT, 0x300);
+    mRegs.write(SINT_TOP_BASE, mTopContext->phys);
     uint32_t x = h.firstMb % mMbWidth, y = h.firstMb / mMbWidth << h.mbaff;
-    write(SINT_CTX_INIT, (h.mbaff ? (mMbWidth - 1) * 0x20000 + 0x1010000 : (mMbWidth - 1) << 16) |
+    mRegs.write(SINT_CTX_INIT, (h.mbaff ? (mMbWidth - 1) * 0x20000 + 0x1010000 : (mMbWidth - 1) <<
+            16) |
                          x | y << 8);
     /* MBAFF frames start with a top field, if with any */
     uint32_t run = (ctl & ~CTL_TYPE) | (h.mbaff ? CTL_TOP_FIELD : 0);
-    write(SINT_CTL, run | CTL_FIRST);
-    read(SINT_STRM_STAT);
+    mRegs.write(SINT_CTL, run | CTL_FIRST);
+    mRegs.read(SINT_STRM_STAT);
 
     uint32_t *data = (uint32_t *)job->program->virt;
     memcpy(data, &mFirmware[0], VCE_DATA_SIZE);
     fillProgramData(s, ctl, length, data);
 
-    std::vector<uint32_t> msg(sizeof(VceLaunch) / 4 + 1 + mRegs.size());
-    VceLaunch *launch = (VceLaunch *)&msg[0];
-    launch->dataSize = VCE_DATA_SIZE;
-    launch->data = job->program->phys;
-    launch->codeSize = VCE_CODE_SIZE;
-    launch->code = job->program->phys + VCE_DATA_SIZE;
-    launch->start = VCE_START;
-    launch->endCode = VCE_END;
-    launch->registerSize = (mRegs.size() + 1) * 4;
-    launch->dataOut = job->program->phys + 0x3000;
-    launch->regs[1] = 0x1b000000;
-    launch->regs[2] = run & ~CTL_FIRST;
-    launch->regMask[0] = 6;
-    msg[sizeof(VceLaunch) / 4] = mRegs.size() / 2;
-    std::copy(mRegs.begin(), mRegs.end(), msg.begin() + sizeof(VceLaunch) / 4 + 1);
-    if (mm_write(mVce, NULL, NULL, 0, H264_VCE_DEC_SLICE_JOB, msg.size() * 4, &msg[0]) < 0)
+    VceLaunch launch = {};
+    launch.dataSize = VCE_DATA_SIZE;
+    launch.data = job->program->phys;
+    launch.codeSize = VCE_CODE_SIZE;
+    launch.code = job->program->phys + VCE_DATA_SIZE;
+    launch.start = VCE_START;
+    launch.endCode = VCE_END;
+    launch.dataOut = job->program->phys + 0x3000;
+    launch.regs[1] = 0x1b000000;
+    launch.regs[2] = run & ~CTL_FIRST;
+    launch.regMask[0] = 6;
+    if (!mRegs.submit(mVce, &launch, &mFirmware[VCE_DATA_SIZE / 4]))
         return false;
     mFlushFirst = true;
     ++mSlices;

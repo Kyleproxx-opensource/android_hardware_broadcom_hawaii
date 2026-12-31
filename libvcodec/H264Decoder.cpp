@@ -66,47 +66,12 @@ bool H264Decoder::activate(const Sps &sps)
         }
         showAll();
         mDpb.clear();
-        if (!mHw.configure(sps))
-            return false;
-        /* what is still in use goes when it comes back */
-        mFree = std::make_shared<Pool>();
+        mHw.configure(sps);
     }
     mSps = sps;
     mDpbSize = dpbFrames(sps);
     mReorder = sps.reorderFrames >= 0 ? sps.reorderFrames : sps.pocType == 2 ? 0 : mDpbSize;
     return true;
-}
-
-H264Decoder::Pool::~Pool()
-{
-    for (HwPicture *p : pics)
-        H264Hw::freePicture(p);
-}
-
-std::shared_ptr<HwPicture> H264Decoder::newMemory()
-{
-    HwPicture *pic = NULL;
-    {
-        std::lock_guard<std::mutex> l(mFree->lock);
-        if (!mFree->pics.empty()) {
-            pic = mFree->pics.back();
-            mFree->pics.pop_back();
-        }
-    }
-    if (!pic)
-        pic = mHw.allocPicture();
-    if (!pic)
-        return std::shared_ptr<HwPicture>();
-    std::weak_ptr<Pool> home = mFree;
-    return std::shared_ptr<HwPicture>(pic, [home](HwPicture *p) {
-        std::shared_ptr<Pool> pool = home.lock();
-        if (pool) {
-            std::lock_guard<std::mutex> l(pool->lock);
-            pool->pics.push_back(p);
-        } else {
-            H264Hw::freePicture(p);
-        }
-    });
 }
 
 /* ---- input ---- */
@@ -519,10 +484,10 @@ H264Decoder::PictureRef H264Decoder::nextToShow()
 
 void H264Decoder::show(const PictureRef &p)
 {
-    H264Frame f;
+    VideoFrame f;
     f.pic = p->hw;
-    f.stride = mHw.stride();
-    f.lumaSize = mHw.lumaSize();
+    f.stride = mHw.memory().stride();
+    f.lumaSize = mHw.memory().lumaSize();
     f.width = mSps.mbWidth * 16;
     f.height = mSps.mbHeight * 16;
     f.cropLeft = mSps.cropLeft;
@@ -637,7 +602,7 @@ void H264Decoder::endPicture()
         cur->frameNum = cur->wrap = h.frameNum;
         cur->mbaff = h.mbaff;
         cur->time = mTime;
-        cur->hw = newMemory();
+        cur->hw = mHw.newPicture();
         if (!cur->hw) {
             ++mErrors;
             return;
@@ -752,7 +717,23 @@ void H264Decoder::flush()
     mStarted = false;
 }
 
-bool H264Decoder::getFrame(H264Frame *frame)
+void H264Decoder::data(const uint8_t *data, size_t size, int64_t time)
+{
+    size_t from = 0;
+    for (size_t i = 0; i <= size;) {
+        bool code = i + 3 <= size && !data[i] && !data[i + 1] && data[i + 2] == 1;
+        if (!code && i < size) {
+            ++i;
+            continue;
+        }
+        if (from)
+            nal(data + from, i - from, time);
+        i = code ? i + 3 : i + 1;
+        from = i;
+    }
+}
+
+bool H264Decoder::getFrame(VideoFrame *frame)
 {
     if (mOutput.empty())
         return false;

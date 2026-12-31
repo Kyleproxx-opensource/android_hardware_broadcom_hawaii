@@ -9,44 +9,28 @@
 
 #include <deque>
 #include <memory>
-#include <mutex>
 #include <vector>
 
 #include "H264Hw.h"
 
-struct H264Frame {
-    std::shared_ptr<HwPicture> pic;     /* free for reuse once nobody has it any more */
-    unsigned stride;                    /* lines from one column to the next */
-    unsigned lumaSize;                  /* bytes from luma to chroma */
-    unsigned width, height;             /* whole macroblocks */
-    unsigned cropLeft, cropTop, cropWidth, cropHeight;
-    bool monochrome;
-    int64_t time;
-};
-
-class H264Decoder {
+class H264Decoder : public VideoDecoder {
 public:
     H264Decoder();
-    ~H264Decoder();
+    virtual ~H264Decoder();
 
-    bool init(const char *firmware);
+    virtual bool init(const char *firmware);
+    virtual void data(const uint8_t *data, size_t size, int64_t time);
+    virtual void endPicture();
+    virtual void drain();
+    virtual void flush();
+    virtual bool getFrame(VideoFrame *frame);
+    virtual void wait() { mHw.wait(); }
+    virtual mm_context *context() const { return mHw.context(); }
+    virtual unsigned errors() const { return mErrors; }
+    virtual bool unsupported() const { return mUnsupported; }
 
     /* one NAL unit, without start code */
     void nal(const uint8_t *data, size_t size, int64_t time);
-    /* all of a picture was given */
-    void endPicture();
-    /* gives out all pictures that are left */
-    void drain();
-    /* forgets everything but the parameter sets */
-    void flush();
-
-    bool getFrame(H264Frame *frame);
-    /* before a frame is used */
-    void wait() { mHw.wait(); }
-    mm_context *context() const { return mHw.context(); }
-    unsigned errors() const { return mErrors; }
-    /* the stream needs something that the hardware or this code can't do */
-    bool unsupported() const { return mUnsupported; }
 
 private:
     struct Slice {
@@ -90,16 +74,7 @@ private:
     };
     typedef std::vector<Ref> RefList;
 
-    /* unused memory; frames come back from the threads that used them */
-    struct Pool {
-        std::mutex lock;
-        std::vector<HwPicture *> pics;
-
-        ~Pool();
-    };
-
     bool activate(const Sps &sps);
-    std::shared_ptr<HwPicture> newMemory();
     void computePoc(const SliceHeader &h, Picture *pic);
     void fillFrameNumGap(const SliceHeader &h);
     void buildLists(const Slice &s, int32_t poc, uint8_t refs[2][32]);
@@ -131,8 +106,7 @@ private:
 
     std::vector<PictureRef> mDpb;
     PictureRef mField;                  /* a first field that waits for the second */
-    std::deque<H264Frame> mOutput;
-    std::shared_ptr<Pool> mFree;
+    std::deque<VideoFrame> mOutput;
 
     /* the reference picture before, for the picture order count */
     int32_t mPrevPocMsb, mPrevPocLsb;

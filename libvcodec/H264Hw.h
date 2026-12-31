@@ -16,20 +16,13 @@
 #include <atomic>
 #include <vector>
 
-#include "../gralloc/uip.h"
 #include "H264Syntax.h"
+#include "VceHw.h"
 
 /* reference pictures live in 16 slots, the picture being decoded may need one more */
 #define H264_SLOTS 16
 #define H264_NO_REF 0xff
 #define H264_REF_BOTTOM 0x80
-
-/* memory of one picture: NV12 in columns of 128 bytes (LAYOUT_STRIPE128 of libuip), and
- * its motion vectors */
-struct HwPicture {
-    ion_buffer *yuv;
-    ion_buffer *motion;
-};
 
 /* where a reference picture is in time */
 struct HwRef {
@@ -58,9 +51,9 @@ public:
     ~H264Hw();
 
     bool init(const char *firmware);
-    bool configure(const Sps &sps);
-    HwPicture *allocPicture();
-    static void freePicture(HwPicture *pic);
+    void configure(const Sps &sps);
+    const PictureMemory &memory() const { return mMemory; }
+    std::shared_ptr<HwPicture> newPicture() { return mMemory.get(); }
 
     /* cur is a frame or one field of it, which its slices tell */
     void beginPicture(const HwPicture *cur, const int32_t poc[2], bool reference,
@@ -74,9 +67,6 @@ public:
     /* for others to wait for */
     mm_context *context() const { return mVce; }
 
-    unsigned stride() const { return mStripe / 128; }       /* lines per column */
-    unsigned lumaSize() const { return mLuma; }             /* from luma to chroma */
-
 private:
     /* what a slice in flight needs */
     struct Job {
@@ -86,9 +76,6 @@ private:
     };
 
     static void jobDone(void *cookie, uint32_t status, uint32_t id, void *data);
-    void write(uint32_t reg, uint32_t value);
-    void read(uint32_t reg);
-    void resetStream();
     void openPicture(const HwSlice &s);
     void setRefs(const HwSlice &s);
     void setWeights(const HwSlice &s, uint32_t ctl);
@@ -105,7 +92,8 @@ private:
     Job mJobs[8];
     unsigned mJob;
 
-    unsigned mMbWidth, mMbHeight, mLuma, mStripe, mColumns, mPictureSize, mMotionSize;
+    unsigned mMbWidth, mMbHeight;
+    PictureMemory mMemory;
 
     const HwPicture *mCur;
     int32_t mCurPoc[2];
@@ -114,7 +102,7 @@ private:
     unsigned mSlices;               /* of this picture so far */
     uint32_t mConcealRef;
     bool mFlushFirst;               /* the previous slice left data behind */
-    std::vector<uint32_t> mRegs;
+    VceJob mRegs;
     std::atomic<unsigned> mFailed;
 };
 

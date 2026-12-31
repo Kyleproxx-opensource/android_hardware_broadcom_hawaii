@@ -2,7 +2,7 @@
  * Copyright (C) 2026 The LineageOS Project
  * SPDX-License-Identifier: Apache-2.0
  *
- * h264dec <firmware> <in.264> [out.yuv]: decodes a byte stream, writes planar YUV 4:2:0.
+ * hwdec <firmware> <in.264|in.m4v> [out.yuv]: decodes a byte stream, writes planar YUV 4:2:0.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "../H264Decoder.h"
+#include "../Mpeg4Decoder.h"
 
 static FILE *gOut;
 static unsigned gFrames;
@@ -21,9 +22,9 @@ static double now()
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-static void save(H264Decoder &dec)
+static void save(VideoDecoder &dec)
 {
-    H264Frame f;
+    VideoFrame f;
     while (dec.getFrame(&f)) {
         ++gFrames;
         if (!gOut)
@@ -51,7 +52,7 @@ static void save(H264Decoder &dec)
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "h264dec <firmware> <in.264> [out.yuv]\n");
+        fprintf(stderr, "hwdec <firmware> <in.264|in.m4v> [out.yuv]\n");
         return 2;
     }
     FILE *in = fopen(argv[2], "rb");
@@ -69,7 +70,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    H264Decoder dec;
+    const char *suffix = strrchr(argv[2], '.');
+    std::unique_ptr<VideoDecoder> decoder;
+    if (suffix && !strcmp(suffix, ".m4v"))
+        decoder.reset(new Mpeg4Decoder);
+    else
+        decoder.reset(new H264Decoder);
+    VideoDecoder &dec = *decoder;
     if (!dec.init(argv[1])) {
         fprintf(stderr, "cannot start\n");
         return 1;
@@ -80,10 +87,10 @@ int main(int argc, char **argv)
         bool end = i == d.size();
         if (!end && !(i + 3 <= d.size() && !d[i] && !d[i + 1] && d[i + 2] == 1))
             continue;
-        if (from)
-            dec.nal(&d[from], i - from, 0);
+        if (i > from)
+            dec.data(&d[from], i - from, 0);
         save(dec);
-        from = i + 3;
+        from = i;
         i += 2;
     }
     dec.drain();

@@ -5,31 +5,11 @@
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
-LOCAL_SRC_FILES := omxdec.cpp
-LOCAL_C_INCLUDES := frameworks/native/include/media/openmax
-LOCAL_SHARED_LIBRARIES := libuip libdl
-LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
-LOCAL_LDFLAGS := -Wl,--export-dynamic
-LOCAL_MODULE := omxdec
-LOCAL_MODULE_TAGS := tests
-include $(BUILD_EXECUTABLE)
-
-include $(CLEAR_VARS)
-LOCAL_SRC_FILES := omxenc.cpp
-LOCAL_C_INCLUDES := frameworks/native/include/media/openmax
-LOCAL_SHARED_LIBRARIES := libuip libdl
-LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
-LOCAL_LDFLAGS := -Wl,--export-dynamic
-LOCAL_MODULE := omxenc
-LOCAL_MODULE_TAGS := tests
-include $(BUILD_EXECUTABLE)
-
-include $(CLEAR_VARS)
-LOCAL_SRC_FILES := h264dec.cpp
-LOCAL_STATIC_LIBRARIES := libhawaii_h264dec
+LOCAL_SRC_FILES := hwdec.cpp
+LOCAL_STATIC_LIBRARIES := libhawaii_vdec
 LOCAL_SHARED_LIBRARIES := libuip liblog libcutils
 LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
-LOCAL_MODULE := h264dec
+LOCAL_MODULE := hwdec
 LOCAL_MODULE_TAGS := tests
 include $(BUILD_EXECUTABLE)
 
