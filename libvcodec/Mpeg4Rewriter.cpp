@@ -203,6 +203,24 @@ protected:
         return true;
     }
 
+    static void putDifference(Writer *w, int d, unsigned code) {
+        const int bits = code - 1, range = 32 << bits;
+        if (d < -range)
+            d += 2 * range;
+        else if (d > range)
+            d -= 2 * range;
+        const int size = abs(d) - 1;
+        const int v = d ? (size >> bits) + 1 : 0;
+        for (unsigned i = 0; i < kMotionCount; ++i) {
+            if (kMotion[i].value == 64 + (d < 0 ? -v : v)) {
+                w->put(kMotion[i].code, kMotion[i].length);
+                break;
+            }
+        }
+        if (d)
+            w->put(size & ((1 << bits) - 1), bits);
+    }
+
     /* the sum of prediction and difference, in the range of vectors */
     static int inRange(int v, unsigned code) {
         const int range = 32 << (code - 1);
@@ -507,33 +525,45 @@ private:
     std::vector<uint8_t> mTexture;
 };
 
-struct Vector {
-    int x, y;
-};
+typedef MotionVector Vector;
 
-/* reads the motion of an interlaced P picture */
+/* Reads the motion of a P or S picture. With global motion it can also write the picture for a
+ * decoder that takes the vector of a macroblock with it as 0, which its neighbours are predicted
+ * from. */
 class MotionReader : private PictureReader {
 public:
     MotionReader(const uint8_t *data, size_t size, const Vol &vol, const Vop &vop,
-                 std::vector<FieldMotion> *out) :
-        PictureReader(data, size, vol, vop), mWidth((vol.width + 15) / 16), mFirst(0),
-        mVectors(mTotal * 4), mOut(out), mFields(false) {}
+                 std::vector<MbMotion> *motions, std::vector<uint8_t> *out) :
+        PictureReader(data, size, vol, vop), mWidth((vol.width + 15) / 16), mWarp(vol, vop),
+        mFirst(0), mVectors(mTotal * 4), mMotions(motions), mWriter(out), mWrite(out), mCopied(0) {
+        if (mWrite)
+            mTheirs = mVectors;
+    }
 
     bool run() {
+        if (mVop.type == VOP_S && !mWarp.valid())
+            return false;
         r.seek(8 + mVop.headerBits);
         unsigned number = 0;
         while (number < mTotal) {
             if (!macroblock(&number))
                 return false;
             if (number < mTotal && atMarker()) {
-                r.seek((r.at() / 8 + 1) * 8);
+                copy();
+                mCopied = (r.at() / 8 + 1) * 8;
+                r.seek(mCopied);
                 unsigned next;
                 if (!packetHeader(&next) || next != number)
                     return false;
+                if (mWrite)
+                    mWriter.stuff();
                 mFirst = number;
             }
         }
-        return mFields;
+        copy();
+        if (mWrite)
+            mWriter.stuff();
+        return !r.over();
     }
 
 private:
@@ -541,7 +571,42 @@ private:
         return std::max(std::min(a, b), std::min(std::max(a, b), c));
     }
 
-    Vector predict(unsigned number, unsigned block) const {
+    /* what was read since the last time */
+    void copy() {
+        if (mWrite)
+            mWriter.copy(r, mCopied, r.at() - mCopied);
+        mCopied = r.at();
+    }
+
+    /* scale is 2 for the vector of a field */
+    bool vector(unsigned number, unsigned block, int scale, Vector *v) {
+        const unsigned code = mVop.forwardCode;
+        const Vector p = predict(mVectors, number, block);
+        copy();
+        int dx, dy;
+        if (!difference(code, &dx) || !difference(code, &dy))
+            return false;
+        v->x = inRange(p.x + dx, code);
+        v->y = inRange(p.y / scale + dy, code);
+        if (mWrite) {
+            const Vector theirs = predict(mTheirs, number, block);
+            putDifference(&mWriter, v->x - theirs.x, code);
+            putDifference(&mWriter, v->y - theirs.y / scale, code);
+            mCopied = r.at();
+        }
+        return true;
+    }
+
+    void setGlobal(unsigned number) {
+        MbMotion &m = (*mMotions)[number];
+        const Vector v = mWarp.average(number % mWidth, number / mWidth);
+        m.global = true;
+        m.x[0] = v.x;
+        m.y[0] = v.y;
+        std::fill_n(&mVectors[number * 4], 4, v);
+    }
+
+    Vector predict(const std::vector<Vector> &vectors, unsigned number, unsigned block) const {
         const unsigned x = number % mWidth;
         const int left = x && number - 1 >= mFirst ? number - 1 : -1;
         const int above = number >= mFirst + mWidth ? number - mWidth : -1;
@@ -560,7 +625,7 @@ private:
             const int *f = from[block][i];
             if (f[0] < 0)
                 continue;
-            v[i] = mVectors[f[0] * 4 + f[1]];
+            v[i] = vectors[f[0] * 4 + f[1]];
             ++count;
             only = i;
         }
@@ -573,10 +638,13 @@ private:
     bool macroblock(unsigned *number) {
         if (r.over())
             return false;
-        FieldMotion &motion = (*mOut)[*number];
+        MbMotion &motion = (*mMotions)[*number];
         Vector *vectors = &mVectors[*number * 4];
         if (r.get(1)) {
-            motion.skipped = true;
+            if (mVop.type == VOP_S)
+                setGlobal(*number);
+            else
+                motion.skipped = true;
             ++*number;
             return true;
         }
@@ -587,6 +655,7 @@ private:
             return true;
         const unsigned type = v & 15;
         const bool intra = type >= MB_INTRA;
+        const bool global = mVop.type == VOP_S && type < MB_INTER4V && r.get(1);
         if (intra)
             r.skip(1);
         const int cbpy = t.cbpy.get(&r);
@@ -596,37 +665,38 @@ private:
         const bool dcCoded = intra && usesDcCode();
         if (type == MB_INTER_Q || type == MB_INTRA_Q)
             readQuant();
-        if (intra || coded)
+        if (mVol.interlaced && (intra || coded))
             r.skip(1);              /* dct_type */
-        if (type < MB_INTER4V && r.get(1)) {
-            motion.fields = mFields = true;
+        if (global) {
+            setGlobal(*number);
+        } else if (mVol.interlaced && type < MB_INTER4V && r.get(1)) {
+            motion.fields = true;
             motion.select[0] = r.get(1);
             motion.select[1] = r.get(1);
-            const Vector p = predict(*number, 0);
             Vector sum = {};
             for (int i = 0; i < 2; ++i) {
-                int dx, dy;
-                if (!difference(mVop.forwardCode, &dx) || !difference(mVop.forwardCode, &dy))
+                Vector field;
+                if (!vector(*number, 0, 2, &field))
                     return false;
-                motion.x[i] = inRange(p.x + dx, mVop.forwardCode);
-                motion.y[i] = inRange(p.y / 2 + dy, mVop.forwardCode);
-                sum.x += motion.x[i];
-                sum.y += motion.y[i];
+                motion.x[i] = field.x;
+                motion.y[i] = field.y;
+                sum.x += field.x;
+                sum.y += field.y;
             }
             sum.x = sum.x >> 1 | (sum.x & 1);
             std::fill_n(vectors, 4, sum);
         } else if (!intra) {
-            for (int i = 0; i < (type == MB_INTER4V ? 4 : 1); ++i) {
-                const Vector p = predict(*number, i);
-                int dx, dy;
-                if (!difference(mVop.forwardCode, &dx) || !difference(mVop.forwardCode, &dy))
+            for (int i = 0; i < 4; ++i) {
+                if (i && type != MB_INTER4V)
+                    vectors[i] = vectors[0];
+                else if (!vector(*number, i, 1, &vectors[i]))
                     return false;
-                vectors[i].x = inRange(p.x + dx, mVop.forwardCode);
-                vectors[i].y = inRange(p.y + dy, mVop.forwardCode);
+                if (mWrite)
+                    mTheirs[*number * 4 + i] = vectors[i];  /* for the next block */
             }
-            if (type != MB_INTER4V)
-                std::fill_n(vectors + 1, 3, Vector(vectors[0]));
         }
+        if (mWrite && !global)
+            std::copy_n(vectors, 4, &mTheirs[*number * 4]);
         for (int k = 0; k < 6; ++k) {
             if (dcCoded) {
                 const int size = (k < 4 ? t.dcLuma : t.dcChroma).get(&r);
@@ -642,10 +712,14 @@ private:
     }
 
     const unsigned mWidth;
+    const GlobalMotion mWarp;
     unsigned mFirst;                /* of the packet */
     std::vector<Vector> mVectors;   /* four per macroblock, also if they are the same */
-    std::vector<FieldMotion> *mOut;
-    bool mFields;
+    std::vector<Vector> mTheirs;    /* as the other decoder has them */
+    std::vector<MbMotion> *mMotions;
+    Writer mWriter;
+    const bool mWrite;
+    size_t mCopied;                 /* up to here */
 };
 
 /* Writes the vectors of blocks in direct mode where they would be calculated from vectors for
@@ -653,7 +727,7 @@ private:
 class DirectWriter : private PictureReader {
 public:
     DirectWriter(const uint8_t *data, size_t size, const Vol &vol, const Vop &vop,
-                 const std::vector<FieldMotion> &motion, int past, int whole) :
+                 const std::vector<MbMotion> &motion, int past, int whole) :
         PictureReader(data, size, vol, vop), mWidth((vol.width + 15) / 16), mMotion(motion),
         mPast(past), mWhole(whole), mChanged(false) {}
 
@@ -746,7 +820,7 @@ private:
     }
 
     bool macroblock(Block *b, Vector last[2][2]) {
-        const FieldMotion &next = mMotion[b->number];
+        const MbMotion &next = mMotion[b->number];
         if (r.over())
             return false;
         if (next.skipped) {
@@ -804,7 +878,7 @@ private:
     }
 
     /* 7.6.9.5.2: direct mode from fields */
-    void calculate(Block *b, const FieldMotion &next) {
+    void calculate(Block *b, const MbMotion &next) {
         b->type = BOTH;
         b->shortest = false;
         b->fields = true;
@@ -834,24 +908,6 @@ private:
         return code;
     }
 
-    void put(Writer *w, int d, unsigned code) const {
-        const int bits = code - 1, range = 32 << bits;
-        if (d < -range)
-            d += 2 * range;
-        else if (d > range)
-            d -= 2 * range;
-        const int size = abs(d) - 1;
-        const int v = d ? (size >> bits) + 1 : 0;
-        for (unsigned i = 0; i < kMotionCount; ++i) {
-            if (kMotion[i].value == 64 + (d < 0 ? -v : v)) {
-                w->put(kMotion[i].code, kMotion[i].length);
-                break;
-            }
-        }
-        if (d)
-            w->put(size & ((1 << bits) - 1), bits);
-    }
-
     void write(Writer *w, const Block &b, const Vop &vop, Vector last[2][2]) const {
         if (b.none)
             return;
@@ -878,20 +934,20 @@ private:
                 continue;
             const unsigned code = d ? vop.backwardCode : vop.forwardCode;
             for (int i = 0; i < (b.fields ? 2 : 1); ++i) {
-                put(w, b.v[d][i].x - last[d][i].x, code);
-                put(w, b.v[d][i].y - last[d][i].y / (b.fields ? 2 : 1), code);
+                putDifference(w, b.v[d][i].x - last[d][i].x, code);
+                putDifference(w, b.v[d][i].y - last[d][i].y / (b.fields ? 2 : 1), code);
             }
             keep(b, d, last[d]);
         }
         if (b.type == DIRECT) {
-            put(w, b.delta.x, 1);
-            put(w, b.delta.y, 1);
+            putDifference(w, b.delta.x, 1);
+            putDifference(w, b.delta.y, 1);
         }
         w->copy(r, b.texture.at, b.texture.length);
     }
 
     const unsigned mWidth;
-    const std::vector<FieldMotion> &mMotion;
+    const std::vector<MbMotion> &mMotion;
     const int mPast, mWhole;
     bool mChanged;
     std::vector<Block> mBlocks;
@@ -907,15 +963,17 @@ bool mergePartitions(const uint8_t *data, size_t size, const Vol &vol, const Vop
     return Merger(data, size, vol, vop).run(out);
 }
 
-bool readFieldMotion(const uint8_t *data, size_t size, const Vol &vol, const Vop &vop,
-                     std::vector<FieldMotion> *out)
+bool readMotion(const uint8_t *data, size_t size, const Vol &vol, const Vop &vop,
+                std::vector<MbMotion> *motions, std::vector<uint8_t> *out)
 {
-    out->assign(((vol.width + 15) / 16) * ((vol.height + 15) / 16), FieldMotion());
-    return MotionReader(data, size, vol, vop, out).run();
+    motions->assign(((vol.width + 15) / 16) * ((vol.height + 15) / 16), MbMotion());
+    if (out)
+        out->clear();
+    return MotionReader(data, size, vol, vop, motions, out).run();
 }
 
 bool writeFieldDirect(const uint8_t *data, size_t size, const Vol &vol, Vop *vop,
-                      const std::vector<FieldMotion> &motion, int past, int whole,
+                      const std::vector<MbMotion> &motion, int past, int whole,
                       std::vector<uint8_t> *out)
 {
     out->clear();

@@ -52,7 +52,11 @@ private:
     void picture(const uint8_t *data, size_t size, int64_t time);
     int64_t updateTime(const Vop &vop);
     bool decode(const Vop &vop, int64_t ticks, const uint8_t *data, size_t size,
-                const HwPicture &cur);
+                const HwPicture &cur, const HwPicture &past);
+    bool decodeGlobal(Vop vop, int64_t ticks, const uint8_t *data, size_t size);
+    uint8_t *address(const HwPicture &pic, unsigned x, unsigned y, bool chroma) const;
+    void copyMacroblock(const HwPicture &from, const HwPicture &to, unsigned number) const;
+    void warp(const GlobalMotion &motion, const HwPicture &from, const HwPicture &to);
     int fieldsFromPast(int64_t ticks);
     void setTimes(int64_t ticks);
     void fillState(const Vop &vop, size_t size, uint8_t *state) const;
@@ -70,8 +74,9 @@ private:
 
     Vol mVol;
     std::vector<uint8_t> mRewritten;    /* a picture the program would not decode right */
-    std::vector<FieldMotion> mMotions;  /* of the future picture */
-    bool mFieldMotion;                  /* it has some for fields */
+    std::vector<MbMotion> mMotions;     /* of the future picture */
+    bool mFieldMotion;                  /* it may have some for fields */
+    std::vector<uint8_t> mReference;    /* a copy for global motion */
     uint8_t mVersion;               /* of the visual object */
     unsigned mMbWidth, mMbHeight;
     bool mUnsupported;

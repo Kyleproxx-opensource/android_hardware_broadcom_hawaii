@@ -41,7 +41,7 @@ struct Vop {
     bool reduced;
     uint8_t intraDcThreshold;       /* as it is coded, 0 to 7 */
     bool topFieldFirst, alternateScan;
-    int16_t warp[2];                /* of the first point, in half pixels */
+    int16_t warp[4][2];             /* the points of global motion, in half pixels */
     uint16_t quant;
     uint8_t forwardCode, backwardCode;
     unsigned headerBits;            /* in front of the first macroblock */

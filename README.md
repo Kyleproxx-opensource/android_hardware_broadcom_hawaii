@@ -21,7 +21,7 @@ and `libuip` from here.
 
 Still binary, from the vendor repository, are the small programs that run on the video processor.
 The decoders and the encoder load them as firmware. The one for MPEG-4 makes mistakes in some
-streams, and so did Broadcom's decoder. `Mpeg4Rewriter` changes pictures with data
-partitioning, and B pictures that refer to blocks with a vector for each field, to a form it decodes
-right. Still wrong are global motion with more than one point, and the colours of blocks with a
-vector for each field in quarter pixels.
+streams, and so did Broadcom's decoder. `Mpeg4Rewriter` changes pictures with data partitioning, and
+B pictures that refer to blocks with a vector for each field, to a form it decodes right. For global
+motion with more than one point the CPU helps (`Mpeg4Warp`). Still wrong are the colours of blocks
+with a vector for each field in quarter pixels.

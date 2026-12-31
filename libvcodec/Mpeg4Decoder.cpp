@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <thread>
 
 #include <cutils/log.h>
 
@@ -192,8 +193,6 @@ void Mpeg4Decoder::layer(const uint8_t *data, size_t size)
             return;
         }
         mReorder = !vol.lowDelay;
-        if (vol.warpingPoints > 1)
-            ALOGW("global motion is only done as a shift");
     }
     mVol = vol;
 }
@@ -259,9 +258,19 @@ void Mpeg4Decoder::picture(const uint8_t *data, size_t size, int64_t time)
             size = mRewritten.size();
         }
     }
+    if (vop.type == VOP_S && mVol.warpingPoints > 1) {
+        if (!decodeGlobal(vop, ticks, data, size))
+            ++mErrors;
+        if (mReorder)
+            mWaiting = true;
+        else
+            show(mFuture.pic);
+        return;
+    }
     if (mVol.interlaced && !mVol.dataPartitioned && mReorder) {
         if (!b) {
-            mFieldMotion = vop.type == VOP_P && readFieldMotion(data, size, mVol, vop, &mMotions);
+            mFieldMotion = vop.type != VOP_I &&
+                           readMotion(data, size, mVol, vop, &mMotions, NULL);
         } else {
             const int past = fieldsFromPast(ticks), whole = fieldsFromPast(mFuture.ticks);
             if (mFieldMotion && past > 0 && past < whole &&
@@ -271,12 +280,114 @@ void Mpeg4Decoder::picture(const uint8_t *data, size_t size, int64_t time)
             }
         }
     }
-    if (!decode(vop, ticks, data, size, *pic))
+    /* the first picture has nothing to refer to */
+    if (!decode(vop, ticks, data, size, *pic, mPast.pic ? *mPast.pic : *pic))
         ++mErrors;
     if (b || !mReorder)
         show(pic);
     else
         mWaiting = true;
+}
+
+/* The program only knows global motion as a shift. So the CPU makes a picture of all macroblocks
+ * with it, moved to their places. The picture is then decoded twice without a shift, once with
+ * the real reference and once with this one, and each macroblock is taken from the right one. */
+bool Mpeg4Decoder::decodeGlobal(Vop vop, int64_t ticks, const uint8_t *data, size_t size)
+{
+    std::vector<uint8_t> stream;
+    mFieldMotion = false;
+    if (!readMotion(data, size, mVol, vop, &mMotions, &stream)) {
+        ALOGW("a picture with global motion is damaged");
+        return decode(vop, ticks, data, size, *mFuture.pic, *mPast.pic);
+    }
+    const GlobalMotion motion(mVol, vop);
+    memset(vop.warp, 0, sizeof(vop.warp));
+    mFieldMotion = mVol.interlaced;
+
+    const unsigned total = mMbWidth * mMbHeight;
+    const unsigned global = std::count_if(mMotions.begin(), mMotions.end(),
+                                          [](const MbMotion &m) { return m.global; });
+    if (!global)
+        return decode(vop, ticks, &stream[0], stream.size(), *mFuture.pic, *mPast.pic);
+
+    const std::shared_ptr<HwPicture> warped = mMemory.get();
+    std::shared_ptr<HwPicture> other = mMemory.get();
+    if (!warped || !other)
+        return false;
+    wait();                         /* for the reference */
+    bool good = global == total ||
+                decode(vop, ticks, &stream[0], stream.size(), *mFuture.pic, *mPast.pic);
+    warp(motion, *mPast.pic, *warped);
+    good = decode(vop, ticks, &stream[0], stream.size(), *other, *warped) && good;
+    wait();
+    /* copy what is less */
+    const bool most = global > total / 2;
+    if (most)
+        std::swap(mFuture.pic, other);
+    for (unsigned n = 0; n < total; ++n) {
+        if (mMotions[n].global != most)
+            copyMacroblock(*other, *mFuture.pic, n);
+        if (mMotions[n].global) {
+            int16_t *v = (int16_t *)(mMotion->virt + n * MOTION_SIZE);
+            for (int i = 0; i < 4; ++i) {
+                v[i * 2] = mMotions[n].x[0];
+                v[i * 2 + 1] = mMotions[n].y[0];
+            }
+        }
+    }
+    return good;
+}
+
+/* the luma of a macroblock; its chroma is half as far down in its own part */
+uint8_t *Mpeg4Decoder::address(const HwPicture &pic, unsigned x, unsigned y, bool chroma) const
+{
+    return pic.yuv->virt + (chroma ? mMemory.lumaSize() : 0) +
+           (x / 128 * mMemory.stride() + y) * 128 + x % 128;
+}
+
+void Mpeg4Decoder::copyMacroblock(const HwPicture &from, const HwPicture &to, unsigned number) const
+{
+    const unsigned x = number % mMbWidth * 16, y = number / mMbWidth * 16;
+    for (int chroma = 0; chroma < 2; ++chroma) {
+        const uint8_t *s = address(from, x, y >> chroma, chroma);
+        uint8_t *d = address(to, x, y >> chroma, chroma);
+        for (int i = 0; i < 16 >> chroma; ++i)
+            memcpy(d + i * 128, s + i * 128, 16);
+    }
+}
+
+void Mpeg4Decoder::warp(const GlobalMotion &motion, const HwPicture &from, const HwPicture &to)
+{
+    /* this memory is not cached, so read it only once and in long lines */
+    const unsigned width = mMbWidth * 16, height = mMbHeight * 16;
+    mReference.resize(width * height * 3 / 2);
+    uint8_t *line = &mReference[0];
+    for (int chroma = 0; chroma < 2; ++chroma)
+        for (unsigned y = 0; y < height >> chroma; ++y, line += width)
+            for (unsigned x = 0; x < width; x += 128)
+                memcpy(line + x, address(from, x, y, chroma), std::min(width - x, 128u));
+
+    /* one of the two CPUs takes the even macroblocks and the other one the odd ones */
+    const auto work = [&](unsigned first) {
+        uint8_t block[16 * 16];
+        for (unsigned n = first; n < mMotions.size(); n += 2) {
+            if (!mMotions[n].global)
+                continue;
+            const unsigned mbX = n % mMbWidth, mbY = n / mMbWidth;
+            for (int chroma = 0; chroma < 2; ++chroma) {
+                if (chroma)
+                    motion.chroma(&mReference[width * height], mbX, mbY, block);
+                else
+                    motion.luma(&mReference[0], mbX, mbY, block);
+                uint8_t *d = address(to, mbX * 16, mbY * 16 >> chroma, chroma);
+                for (int i = 0; i < 16 >> chroma; ++i)
+                    memcpy(d + i * 128, block + i * 16, 16);
+            }
+        }
+    };
+    std::thread other(work, 1);
+    work(0);
+    other.join();
 }
 
 /* ---- the hardware ---- */
@@ -358,13 +469,13 @@ void Mpeg4Decoder::fillState(const Vop &vop, size_t size, uint8_t *st) const
     put16(ST_QUANT, vop.quant);
     st[ST_FORWARD_CODE] = vop.forwardCode;
     st[ST_BACKWARD_CODE] = vop.backwardCode;
-    put16(ST_WARP, vop.warp[0] << mVol.quarterPel);
-    put16(ST_WARP + 2, vop.warp[1] << mVol.quarterPel);
+    put16(ST_WARP, vop.warp[0][0] << mVol.quarterPel);
+    put16(ST_WARP + 2, vop.warp[0][1] << mVol.quarterPel);
     put32(ST_MOTION, mMotion->phys);
 }
 
 bool Mpeg4Decoder::decode(const Vop &vop, int64_t ticks, const uint8_t *data, size_t size,
-                          const HwPicture &cur)
+                          const HwPicture &cur, const HwPicture &past)
 {
     const bool b = vop.type == VOP_B;
 
@@ -378,9 +489,6 @@ bool Mpeg4Decoder::decode(const Vop &vop, int64_t ticks, const uint8_t *data, si
         return false;
     memcpy(job->stream->virt, data, size);
     memset(job->stream->virt + size, 0, 64);
-
-    /* the first picture has nothing to refer to */
-    const Reference &first = mPast.pic ? mPast : mFuture;
 
     mRegs.clear();
     mRegs.openPicture(0x100);
@@ -399,7 +507,7 @@ bool Mpeg4Decoder::decode(const Vop &vop, int64_t ticks, const uint8_t *data, si
         mRegs.write(INTRA_MATRIX + i, __builtin_bswap32(v));
     }
     mRegs.write(VCCACHECTL, cur.yuv->phys & 0xf0000000);
-    mRegs.setPicture(0, mMemory, *first.pic);
+    mRegs.setPicture(0, mMemory, past);
     if (b)
         mRegs.setPicture(1, mMemory, *mFuture.pic);
 
@@ -427,8 +535,8 @@ bool Mpeg4Decoder::decode(const Vop &vop, int64_t ticks, const uint8_t *data, si
         mRegs.write(SINT_REF_MAP + 4, 1);
         setTimes(ticks);
     } else if (vop.type == VOP_S) {
-        mRegs.write(SINT_WARP, (uint16_t)(vop.warp[0] << mVol.quarterPel) |
-                               (uint32_t)(vop.warp[1] << mVol.quarterPel) << 16);
+        mRegs.write(SINT_WARP, (uint16_t)(vop.warp[0][0] << mVol.quarterPel) |
+                               (uint32_t)(vop.warp[0][1] << mVol.quarterPel) << 16);
     }
 
     memcpy(job->program->virt, &mFirmware[0], VCE_DATA_SIZE);

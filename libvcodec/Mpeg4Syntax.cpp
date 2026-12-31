@@ -230,11 +230,8 @@ bool parseVop(const uint8_t *data, size_t size, const Vol &vol, Vop *vop)
         if (vol.spriteEnable != 2)
             return false;
         for (unsigned i = 0; i < std::min<unsigned>(vol.warpingPoints, 4); ++i) {
-            const int16_t x = warpingCode(&r), y = warpingCode(&r);
-            if (!i) {
-                vop->warp[0] = x;
-                vop->warp[1] = y;
-            }
+            vop->warp[i][0] = warpingCode(&r);
+            vop->warp[i][1] = warpingCode(&r);
         }
     }
     vop->quant = std::max(r.get(vol.quantBits), 1u);
