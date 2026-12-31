@@ -12,4 +12,12 @@ LOCAL_MODULE := libhawaii_h264dec
 LOCAL_MODULE_TAGS := optional
 include $(BUILD_STATIC_LIBRARY)
 
+include $(CLEAR_VARS)
+LOCAL_SRC_FILES := H264Encoder.cpp
+LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
+LOCAL_CLANG := true
+LOCAL_MODULE := libhawaii_h264enc
+LOCAL_MODULE_TAGS := optional
+include $(BUILD_STATIC_LIBRARY)
+
 include $(call all-makefiles-under,$(LOCAL_PATH))
