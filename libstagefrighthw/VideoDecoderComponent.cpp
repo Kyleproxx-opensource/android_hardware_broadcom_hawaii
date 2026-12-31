@@ -2,7 +2,7 @@
  * Copyright (C) 2026 The LineageOS Project
  * SPDX-License-Identifier: Apache-2.0
  */
-#define LOG_TAG "H264DecoderComponent"
+#define LOG_TAG "VideoDecoderComponent"
 
 #include <string.h>
 
@@ -12,14 +12,11 @@
 #include "../gralloc/WrapMemHandle.h"
 #include "../gralloc/gralloc_priv.h"
 #include "../libuip/formats.h"
-#include "H264DecoderComponent.h"
+#include "../libvcodec/H264Decoder.h"
+#include "../libvcodec/Mpeg4Decoder.h"
+#include "VideoDecoderComponent.h"
 
 namespace android {
-
-static const char kFirmware[] = "/system/vendor/firmware/h264dec_vce.bin";
-
-const char *const H264DecoderComponent::kName = "OMX.hawaii.video.h264.decoder";
-const char *const H264DecoderComponent::kRole = "video_decoder.avc";
 
 enum {
     kEnableNativeBuffers = 0x7f000001,
@@ -29,12 +26,6 @@ enum {
 };
 
 enum { kInputBuffers = 4, kInputSize = 768 * 1024, kOutputBuffers = 4 };
-
-static const CodecProfileLevel kProfiles[] = {
-    { OMX_VIDEO_AVCProfileBaseline, OMX_VIDEO_AVCLevel41 },
-    { OMX_VIDEO_AVCProfileMain,     OMX_VIDEO_AVCLevel41 },
-    { OMX_VIDEO_AVCProfileHigh,     OMX_VIDEO_AVCLevel41 },
-};
 
 /* keeps a picture until the hardware has read it */
 class FrameMemory : public WrapMemHandle {
@@ -56,25 +47,27 @@ static const private_module_t *grallocModule()
     return reinterpret_cast<const private_module_t *>(module);
 }
 
-H264DecoderComponent::H264DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks,
-                                           OMX_PTR appData, OMX_COMPONENTTYPE **component) :
-    SoftVideoDecoderOMXComponent(name, kRole, OMX_VIDEO_CodingAVC, kProfiles,
-                                 sizeof(kProfiles) / sizeof(kProfiles[0]), 320, 240, callbacks,
-                                 appData, component),
+VideoDecoderComponent::VideoDecoderComponent(const char *name, const Codec &codec,
+                                             VideoDecoder *decoder,
+                                             const OMX_CALLBACKTYPE *callbacks, OMX_PTR appData,
+                                             OMX_COMPONENTTYPE **component) :
+    SoftVideoDecoderOMXComponent(name, codec.role, codec.coding, codec.profiles,
+                                 codec.profileCount, 320, 240, callbacks, appData, component),
+    mDecoder(decoder),
     mV3d(getV3DComposer()), mIsp(getISPComposer()), mReady(false), mNative(false), mRows(),
     mFirst(0), mSerial(0), mRowsReady(0), mWaitWork(NULL), mWaitSerial(0), mStop(false),
     mSelf(*component)
 {
     restart();
-    initPorts(kInputBuffers, kInputSize, kOutputBuffers, "video/avc", 2u);
+    initPorts(kInputBuffers, kInputSize, kOutputBuffers, codec.mime, 2u);
     mWaiter = std::thread([this] { waitLoop(); });
-    mReady = mV3d && mIsp && grallocModule() && mDecoder.init(kFirmware);
+    mReady = mV3d && mIsp && grallocModule() && mDecoder->init(codec.firmware);
 }
 
-H264DecoderComponent::~H264DecoderComponent()
+VideoDecoderComponent::~VideoDecoderComponent()
 {
     /* the converters may still be reading, and run code of this library when they are done */
-    mDecoder.wait();
+    mDecoder->wait();
     if (mV3d)
         mV3d->barrier();
     if (mIsp)
@@ -87,7 +80,7 @@ H264DecoderComponent::~H264DecoderComponent()
     }
 }
 
-void H264DecoderComponent::prepareForDestruction()
+void VideoDecoderComponent::prepareForDestruction()
 {
     {
         std::lock_guard<std::mutex> l(mWaitLock);
@@ -98,18 +91,18 @@ void H264DecoderComponent::prepareForDestruction()
     SoftVideoDecoderOMXComponent::prepareForDestruction();
 }
 
-OMX_ERRORTYPE H264DecoderComponent::initCheck() const
+OMX_ERRORTYPE VideoDecoderComponent::initCheck() const
 {
     return mReady ? OMX_ErrorNone : OMX_ErrorInsufficientResources;
 }
 
-void H264DecoderComponent::restart()
+void VideoDecoderComponent::restart()
 {
     mFailed = mInputEnded = mOutputEnded = false;
     mFrames.clear();
 }
 
-void H264DecoderComponent::fail(OMX_ERRORTYPE error)
+void VideoDecoderComponent::fail(OMX_ERRORTYPE error)
 {
     if (!mFailed)
         notify(OMX_EventError, error, 0, NULL);
@@ -118,7 +111,7 @@ void H264DecoderComponent::fail(OMX_ERRORTYPE error)
 
 /* ---- parameters ---- */
 
-OMX_ERRORTYPE H264DecoderComponent::getExtensionIndex(const char *name, OMX_INDEXTYPE *index)
+OMX_ERRORTYPE VideoDecoderComponent::getExtensionIndex(const char *name, OMX_INDEXTYPE *index)
 {
     static const struct { const char *name; int32_t index; } kExtensions[] = {
         { "OMX.google.android.index.enableAndroidNativeBuffers", kEnableNativeBuffers },
@@ -134,7 +127,7 @@ OMX_ERRORTYPE H264DecoderComponent::getExtensionIndex(const char *name, OMX_INDE
     return SoftVideoDecoderOMXComponent::getExtensionIndex(name, index);
 }
 
-OMX_ERRORTYPE H264DecoderComponent::internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params)
+OMX_ERRORTYPE VideoDecoderComponent::internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params)
 {
     if ((int32_t)index == kEnableNativeBuffers) {
         const EnableAndroidNativeBuffersParams *p = (EnableAndroidNativeBuffersParams *)params;
@@ -156,7 +149,7 @@ OMX_ERRORTYPE H264DecoderComponent::internalSetParameter(OMX_INDEXTYPE index, co
     return SoftVideoDecoderOMXComponent::internalSetParameter(index, params);
 }
 
-OMX_ERRORTYPE H264DecoderComponent::internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params)
+OMX_ERRORTYPE VideoDecoderComponent::internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params)
 {
     if ((int32_t)index == kNativeBufferUsage) {
         GetAndroidNativeBufferUsageParams *p = (GetAndroidNativeBufferUsageParams *)params;
@@ -182,23 +175,7 @@ OMX_ERRORTYPE H264DecoderComponent::internalGetParameter(OMX_INDEXTYPE index, OM
 
 /* ---- decoding ---- */
 
-void H264DecoderComponent::decode(const uint8_t *data, size_t size, int64_t time)
-{
-    size_t from = 0;
-    for (size_t i = 0; i <= size;) {
-        bool code = i + 3 <= size && !data[i] && !data[i + 1] && data[i + 2] == 1;
-        if (!code && i < size) {
-            ++i;
-            continue;
-        }
-        if (from)
-            mDecoder.nal(data + from, i - from, time);
-        i = code ? i + 3 : i + 1;
-        from = i;
-    }
-}
-
-void H264DecoderComponent::onQueueFilled(OMX_U32)
+void VideoDecoderComponent::onQueueFilled(OMX_U32)
 {
     if (mFailed || mOutputPortSettingsChange != NONE)
         return;
@@ -214,28 +191,29 @@ void H264DecoderComponent::onQueueFilled(OMX_U32)
         OMX_BUFFERHEADERTYPE *header = info->mHeader;
         if (header->nOffset <= header->nAllocLen &&
                 header->nFilledLen <= header->nAllocLen - header->nOffset && header->nFilledLen) {
-            decode(header->pBuffer + header->nOffset, header->nFilledLen, header->nTimeStamp);
+            mDecoder->data(header->pBuffer + header->nOffset, header->nFilledLen,
+                           header->nTimeStamp);
             /* a buffer has a whole picture */
             if (!(header->nFlags & OMX_BUFFERFLAG_CODECCONFIG))
-                mDecoder.endPicture();
+                mDecoder->endPicture();
         }
         if (header->nFlags & OMX_BUFFERFLAG_EOS) {
-            mDecoder.drain();
+            mDecoder->drain();
             mInputEnded = true;
         }
         in.erase(in.begin());
         info->mOwnedByUs = false;
         notifyEmptyBufferDone(header);
-        if (mDecoder.unsupported())
+        if (mDecoder->unsupported())
             fail(OMX_ErrorUnsupportedSetting);
     }
 }
 
 /* gets a picture from the decoder and starts its conversion */
-bool H264DecoderComponent::fetch()
+bool VideoDecoderComponent::fetch()
 {
-    H264Frame f;
-    if (mFrames.size() >= (mNative ? 1 : kAhead) || !mDecoder.getFrame(&f))
+    VideoFrame f;
+    if (mFrames.size() >= (mNative ? 1 : kAhead) || !mDecoder->getFrame(&f))
         return false;
     if (!mNative)
         toRows(f, &mRows[(mFirst + mFrames.size()) % kAhead]);
@@ -243,7 +221,7 @@ bool H264DecoderComponent::fetch()
     return true;
 }
 
-void H264DecoderComponent::waitLoop()
+void VideoDecoderComponent::waitLoop()
 {
     std::unique_lock<std::mutex> l(mWaitLock);
     while (!mStop) {
@@ -261,7 +239,7 @@ void H264DecoderComponent::waitLoop()
     }
 }
 
-bool H264DecoderComponent::output()
+bool VideoDecoderComponent::output()
 {
     if (mFailed || mOutputEnded || mOutputPortSettingsChange != NONE)
         return false;
@@ -288,7 +266,7 @@ bool H264DecoderComponent::output()
     header->nFlags = 0;
     header->nTimeStamp = 0;
     if (!mFrames.empty()) {
-        const H264Frame &f = mFrames.front();
+        const VideoFrame &f = mFrames.front();
         bool ok = mNative ? toScreen(f, (const native_handle_t *)header->pBuffer) :
                             toMemory(f, header->pBuffer);
         header->nFilledLen = outputBufferWidth() * outputBufferHeight() * 3 / 2;
@@ -311,7 +289,7 @@ bool H264DecoderComponent::output()
 }
 
 /* tells the client about another size; false if it needs new buffers first */
-bool H264DecoderComponent::prepareOutput(const H264Frame &f)
+bool VideoDecoderComponent::prepareOutput(const VideoFrame &f)
 {
     uint32_t width = ALIGN_UP(f.cropLeft + f.cropWidth, 2u);
     uint32_t height = ALIGN_UP(f.cropTop + f.cropHeight, 2u);
@@ -329,7 +307,7 @@ bool H264DecoderComponent::prepareOutput(const H264Frame &f)
     return !wait;
 }
 
-HwImgBuf *H264DecoderComponent::describe(const H264Frame &f, uint32_t width, uint32_t height)
+HwImgBuf *VideoDecoderComponent::describe(const VideoFrame &f, uint32_t width, uint32_t height)
 {
     HwImgBuf *img = HwImgBuf::create(0, 0, 0, 0, 0);
     HwMemHandle *mem = new FrameMemory(f.pic);
@@ -342,7 +320,7 @@ HwImgBuf *H264DecoderComponent::describe(const H264Frame &f, uint32_t width, uin
 }
 
 /* Everything is queued only. The kernel keeps the order, also for who shows the buffer. */
-bool H264DecoderComponent::toScreen(const H264Frame &f, const native_handle_t *handle)
+bool VideoDecoderComponent::toScreen(const VideoFrame &f, const native_handle_t *handle)
 {
     private_handle_t *h = static_cast<private_handle_t *>(const_cast<native_handle_t *>(handle));
     const private_module_t *gralloc = grallocModule();
@@ -362,7 +340,7 @@ bool H264DecoderComponent::toScreen(const H264Frame &f, const native_handle_t *h
     op->setRect(0, 0, f.width, f.height);
 
     mm_context *v3d = mV3d->getInterlock();
-    mm_write(mDecoder.context(), NULL, v3d, 0, 0, 0, NULL);
+    mm_write(mDecoder->context(), NULL, v3d, 0, 0, 0, NULL);
     mm_write(h->mm, NULL, v3d, 0, 0, 0, NULL);
     bool ok = !mV3d->imgProcess(src, dst, op, 0);
     gralloc->bufferWritten(h, v3d);
@@ -372,7 +350,7 @@ bool H264DecoderComponent::toScreen(const H264Frame &f, const native_handle_t *h
     return ok;
 }
 
-void H264DecoderComponent::toRows(const H264Frame &f, Rows *r)
+void VideoDecoderComponent::toRows(const VideoFrame &f, Rows *r)
 {
     /* the converter wants all planes and rows to start at a multiple of 32 */
     const uint32_t width = ALIGN_UP(f.cropLeft + f.cropWidth, 2u);
@@ -411,7 +389,7 @@ void H264DecoderComponent::toRows(const H264Frame &f, Rows *r)
     dst->setFormat(FMT_YUV420P, LAYOUT_LINEAR, 3);
     HwImgOp *op = HwImgOp::create();
     op->setRect(0, 0, width, r->height);
-    mm_write(mDecoder.context(), NULL, mIsp->getInterlock(), 0, 0, 0, NULL);
+    mm_write(mDecoder->context(), NULL, mIsp->getInterlock(), 0, 0, 0, NULL);
     r->ok = !mIsp->imgProcess(src, dst, op, 0);
     delete op;
     delete dst;
@@ -419,7 +397,7 @@ void H264DecoderComponent::toRows(const H264Frame &f, Rows *r)
     mm_write(r->done, mIsp->getInterlock(), NULL, 0, 0, 0, NULL);
 }
 
-bool H264DecoderComponent::toMemory(const H264Frame &f, uint8_t *out)
+bool VideoDecoderComponent::toMemory(const VideoFrame &f, uint8_t *out)
 {
     const Rows &r = mRows[mFirst];
     if (!r.ok)
@@ -443,19 +421,60 @@ bool H264DecoderComponent::toMemory(const H264Frame &f, uint8_t *out)
 
 /* ---- commands ---- */
 
-void H264DecoderComponent::onPortFlushCompleted(OMX_U32 portIndex)
+void VideoDecoderComponent::onPortFlushCompleted(OMX_U32 portIndex)
 {
     if (portIndex != kInputPortIndex)
         return;
-    mDecoder.flush();
+    mDecoder->flush();
     restart();
 }
 
-void H264DecoderComponent::onReset()
+void VideoDecoderComponent::onReset()
 {
     SoftVideoDecoderOMXComponent::onReset();
-    mDecoder.flush();
+    mDecoder->flush();
     restart();
+}
+
+/* ---- the codecs ---- */
+
+const char *const H264DecoderComponent::kName = "OMX.hawaii.video.h264.decoder";
+const char *const H264DecoderComponent::kRole = "video_decoder.avc";
+
+static const CodecProfileLevel kH264Profiles[] = {
+    { OMX_VIDEO_AVCProfileBaseline, OMX_VIDEO_AVCLevel41 },
+    { OMX_VIDEO_AVCProfileMain,     OMX_VIDEO_AVCLevel41 },
+    { OMX_VIDEO_AVCProfileHigh,     OMX_VIDEO_AVCLevel41 },
+};
+
+static const VideoDecoderComponent::Codec kH264 = {
+    H264DecoderComponent::kRole, "video/avc", OMX_VIDEO_CodingAVC, kH264Profiles,
+    sizeof(kH264Profiles) / sizeof(kH264Profiles[0]), "/system/vendor/firmware/h264dec_vce.bin",
+};
+
+H264DecoderComponent::H264DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks,
+                                           OMX_PTR appData, OMX_COMPONENTTYPE **component) :
+    VideoDecoderComponent(name, kH264, new H264Decoder, callbacks, appData, component)
+{
+}
+
+const char *const Mpeg4DecoderComponent::kName = "OMX.hawaii.video.mpeg4.decoder";
+const char *const Mpeg4DecoderComponent::kRole = "video_decoder.mpeg4";
+
+static const CodecProfileLevel kMpeg4Profiles[] = {
+    { OMX_VIDEO_MPEG4ProfileSimple,         OMX_VIDEO_MPEG4Level5 },
+    { OMX_VIDEO_MPEG4ProfileAdvancedSimple, OMX_VIDEO_MPEG4Level5 },
+};
+
+static const VideoDecoderComponent::Codec kMpeg4 = {
+    Mpeg4DecoderComponent::kRole, "video/mp4v-es", OMX_VIDEO_CodingMPEG4, kMpeg4Profiles,
+    sizeof(kMpeg4Profiles) / sizeof(kMpeg4Profiles[0]), "/system/vendor/firmware/mpeg4dec_vce.bin",
+};
+
+Mpeg4DecoderComponent::Mpeg4DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks,
+                                             OMX_PTR appData, OMX_COMPONENTTYPE **component) :
+    VideoDecoderComponent(name, kMpeg4, new Mpeg4Decoder, callbacks, appData, component)
+{
 }
 
 }  // namespace android

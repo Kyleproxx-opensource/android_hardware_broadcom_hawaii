@@ -14,18 +14,15 @@
  * limitations under the License.
  */
 
-#ifndef BRCM_OMX_PLUGIN
+#ifndef HAWAII_OMX_PLUGIN
 
-#define BRCM_OMX_PLUGIN
+#define HAWAII_OMX_PLUGIN
 
 #include <media/hardware/OMXPluginBase.h>
 
 namespace android {
 
-struct BrcmOMXPlugin : public OMXPluginBase {
-    BrcmOMXPlugin();
-    virtual ~BrcmOMXPlugin();
-
+struct HawaiiOMXPlugin : public OMXPluginBase {
     virtual OMX_ERRORTYPE makeComponentInstance(
             const char *name,
             const OMX_CALLBACKTYPE *callbacks,
@@ -43,35 +40,9 @@ struct BrcmOMXPlugin : public OMXPluginBase {
     virtual OMX_ERRORTYPE getRolesOfComponent(
             const char *name,
             Vector<String8> *roles);
-
-private:
-    void *mLibHandle;
-
-    typedef OMX_ERRORTYPE (*InitFunc)();
-    typedef OMX_ERRORTYPE (*DeinitFunc)();
-    typedef OMX_ERRORTYPE (*ComponentNameEnumFunc)(
-            OMX_STRING, OMX_U32, OMX_U32);
-
-    typedef OMX_ERRORTYPE (*GetHandleFunc)(
-            OMX_HANDLETYPE *, OMX_STRING, OMX_PTR, OMX_CALLBACKTYPE *);
-
-    typedef OMX_ERRORTYPE (*FreeHandleFunc)(OMX_HANDLETYPE *);
-
-    typedef OMX_ERRORTYPE (*GetRolesOfComponentFunc)(
-            OMX_STRING, OMX_U32 *, OMX_U8 **);
-
-    InitFunc mInit;
-    DeinitFunc mDeinit;
-    ComponentNameEnumFunc mComponentNameEnum;
-    GetHandleFunc mGetHandle;
-    FreeHandleFunc mFreeHandle;
-    GetRolesOfComponentFunc mGetRolesOfComponentHandle;
-
-    BrcmOMXPlugin(const BrcmOMXPlugin &);
-    BrcmOMXPlugin &operator=(const BrcmOMXPlugin &);
 };
 
 }  // namespace android
 
-#endif  // BRCM_OMX_PLUGIN
+#endif  // HAWAII_OMX_PLUGIN
 

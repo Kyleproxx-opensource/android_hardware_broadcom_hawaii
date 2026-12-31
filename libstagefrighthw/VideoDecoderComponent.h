@@ -2,38 +2,46 @@
  * Copyright (C) 2026 The LineageOS Project
  * SPDX-License-Identifier: Apache-2.0
  *
- * The H.264 decoder as an OMX component. Android's own base class does the buffer and state
+ * The video decoders as OMX components. Android's own base class does the buffer and state
  * handling; here compressed data goes in, and pictures are converted to what the client wants.
  */
-#ifndef HAWAII_H264_DECODER_COMPONENT_H
-#define HAWAII_H264_DECODER_COMPONENT_H
+#ifndef HAWAII_VIDEO_DECODER_COMPONENT_H
+#define HAWAII_VIDEO_DECODER_COMPONENT_H
 
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 
 #include "include/SoftVideoDecoderOMXComponent.h"
 
-#include "../libvcodec/H264Decoder.h"
+#include "../libvcodec/VideoDecoder.h"
 
 class HwComposer;
 class HwImgBuf;
 
 namespace android {
 
-class H264DecoderComponent : public SoftVideoDecoderOMXComponent {
+class VideoDecoderComponent : public SoftVideoDecoderOMXComponent {
 public:
-    static const char *const kName;
-    static const char *const kRole;
+    struct Codec {
+        const char *role, *mime;
+        OMX_VIDEO_CODINGTYPE coding;
+        const CodecProfileLevel *profiles;
+        size_t profileCount;
+        const char *firmware;
+    };
 
-    H264DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks, OMX_PTR appData,
-                         OMX_COMPONENTTYPE **component);
     virtual OMX_ERRORTYPE initCheck() const;
     virtual void prepareForDestruction();
 
 protected:
-    virtual ~H264DecoderComponent();
+    /* takes over the decoder */
+    VideoDecoderComponent(const char *name, const Codec &codec, VideoDecoder *decoder,
+                          const OMX_CALLBACKTYPE *callbacks, OMX_PTR appData,
+                          OMX_COMPONENTTYPE **component);
+    virtual ~VideoDecoderComponent();
 
     virtual void onQueueFilled(OMX_U32 portIndex);
     virtual void onPortFlushCompleted(OMX_U32 portIndex);
@@ -46,15 +54,14 @@ protected:
 private:
     void restart();
     void fail(OMX_ERRORTYPE error);
-    void decode(const uint8_t *data, size_t size, int64_t time);
     /* false: nothing to give out, or it has to wait */
     bool output();
     bool fetch();
     void waitLoop();
-    bool prepareOutput(const H264Frame &f);
-    HwImgBuf *describe(const H264Frame &f, uint32_t width, uint32_t height);
-    bool toScreen(const H264Frame &f, const native_handle_t *handle);
-    bool toMemory(const H264Frame &f, uint8_t *out);
+    bool prepareOutput(const VideoFrame &f);
+    HwImgBuf *describe(const VideoFrame &f, uint32_t width, uint32_t height);
+    bool toScreen(const VideoFrame &f, const native_handle_t *handle);
+    bool toMemory(const VideoFrame &f, uint8_t *out);
 
     /* a picture in rows, for clients that don't use buffers of gralloc */
     struct Rows {
@@ -65,15 +72,15 @@ private:
         bool ok;                /* conversion was started */
         uint32_t serial;
     };
-    void toRows(const H264Frame &f, Rows *rows);
+    void toRows(const VideoFrame &f, Rows *rows);
 
-    H264Decoder mDecoder;
+    const std::unique_ptr<VideoDecoder> mDecoder;
     HwComposer *mV3d, *mIsp;
     bool mReady;
     bool mNative;               /* the output buffers are of gralloc */
     bool mFailed;
     bool mInputEnded, mOutputEnded;
-    std::deque<H264Frame> mFrames;      /* the next ones to give out */
+    std::deque<VideoFrame> mFrames;      /* the next ones to give out */
     enum { kAhead = 3 };
     Rows mRows[kAhead];         /* of mFrames, from mFirst on */
     unsigned mFirst;
@@ -89,6 +96,24 @@ private:
     uint32_t mWaitSerial;
     bool mStop;
     OMX_COMPONENTTYPE *mSelf;
+};
+
+class H264DecoderComponent : public VideoDecoderComponent {
+public:
+    static const char *const kName;
+    static const char *const kRole;
+
+    H264DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks, OMX_PTR appData,
+                         OMX_COMPONENTTYPE **component);
+};
+
+class Mpeg4DecoderComponent : public VideoDecoderComponent {
+public:
+    static const char *const kName;
+    static const char *const kRole;
+
+    Mpeg4DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks, OMX_PTR appData,
+                          OMX_COMPONENTTYPE **component);
 };
 
 }  // namespace android

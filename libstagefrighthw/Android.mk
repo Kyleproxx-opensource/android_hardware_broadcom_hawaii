@@ -2,9 +2,9 @@ LOCAL_PATH := $(call my-dir)
 include $(CLEAR_VARS)
 
 LOCAL_SRC_FILES := \
-    BrcmOMXPlugin.cpp \
-    H264DecoderComponent.cpp \
-    H264EncoderComponent.cpp
+    HawaiiOMXPlugin.cpp \
+    H264EncoderComponent.cpp \
+    VideoDecoderComponent.cpp
 
 LOCAL_CFLAGS += $(PV_CFLAGS_MINUS_VISIBILITY) -std=gnu++11 -Wno-unused-parameter
 
@@ -15,7 +15,7 @@ LOCAL_C_INCLUDES:= \
       $(TOP)/frameworks/av/media/libstagefright \
       $(TOP)/frameworks/av/media/libstagefright/include \
 
-LOCAL_STATIC_LIBRARIES := libhawaii_h264dec libhawaii_h264enc
+LOCAL_STATIC_LIBRARIES := libhawaii_vdec libhawaii_h264enc
 
 LOCAL_SHARED_LIBRARIES :=    \
         libhardware          \
@@ -26,7 +26,6 @@ LOCAL_SHARED_LIBRARIES :=    \
         libcutils            \
         liblog               \
         libui                \
-        libdl                \
 	libstagefright_foundation
 
 LOCAL_MODULE := libstagefrighthw

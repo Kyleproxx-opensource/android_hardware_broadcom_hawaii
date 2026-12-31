@@ -10,7 +10,7 @@ source tree: `hardware/broadcom/hawaii`. Used and tested on the Samsung GT-S7580
 | `hwcomposer` | Display composition |
 | `camera` | Camera HAL |
 | `audio` | Audio HAL and its policy file |
-| `libvcodec` | H.264 decoder and encoder for the video hardware |
+| `libvcodec` | H.264 and MPEG-4 decoder, H.264 encoder for the video hardware |
 | `libstagefrighthw` | Connects the video codecs to Android |
 | `libuip` | Scaling and colour conversion on the ISP and the 3D block |
 | `libbrcm_ril` | Vendor part of the RIL, for one or two SIMs |
@@ -19,5 +19,6 @@ source tree: `hardware/broadcom/hawaii`. Used and tested on the Samsung GT-S7580
 The OpenGL ES driver has its own repository, `hardware/broadcom/hawaii-gles`, which needs `gralloc`
 and `libuip` from here.
 
-The MPEG-4 decoder is still Broadcom's binary, from the vendor repository. So are the two small
-programs that run on the video processor, which the H.264 decoder and encoder load as firmware.
+Still binary, from the vendor repository, are the small programs that run on the video processor.
+The decoders and the encoder load them as firmware. The one for MPEG-4 can't do global motion with
+more than one point, and makes mistakes in data partitioned streams; so did Broadcom's decoder.
