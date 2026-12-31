@@ -1,4 +1,7 @@
-# Hardware support for Broadcom hawaii (BCM21664)
+# Hardware support for Broadcom hawaii (BCM21664), Android 8.1 Oreo
+
+This branch, `lineage-15.1`, is for **Android 8.1 (Oreo)** and is work in progress. The one for
+Android 7.1 (Nougat) is `cm-14.1`.
 
 Open replacements for the libraries that Broadcom and Samsung shipped as binaries. Path in the
 source tree: `hardware/broadcom/hawaii`. Used and tested on the Samsung GT-S7580 / GT-S7582
