@@ -16,6 +16,7 @@
 
 #include "BrcmOMXPlugin.h"
 #include "H264DecoderComponent.h"
+#include "H264EncoderComponent.h"
 
 #include <dlfcn.h>
 #include <string.h>
@@ -70,6 +71,33 @@ struct OrigFuncs {
 std::mutex gLock;
 std::map<OMX_HANDLETYPE, OrigFuncs> gComponents;
 std::set<OMX_COMPONENTTYPE *> gOwn;        // those that don't come from Broadcom's library
+
+struct OwnComponent {
+    const char *name, *role;
+    SoftOMXComponent *(*create)(const char *, const OMX_CALLBACKTYPE *, OMX_PTR,
+                                OMX_COMPONENTTYPE **);
+};
+
+template <class T> SoftOMXComponent *create(const char *name, const OMX_CALLBACKTYPE *callbacks,
+                                            OMX_PTR appData, OMX_COMPONENTTYPE **component) {
+    return new T(name, callbacks, appData, component);
+}
+
+const OwnComponent kOwn[] = {
+    { H264DecoderComponent::kName, H264DecoderComponent::kRole, create<H264DecoderComponent> },
+    { H264EncoderComponent::kName, H264EncoderComponent::kRole, create<H264EncoderComponent> },
+};
+
+const size_t kOwnCount = sizeof(kOwn) / sizeof(kOwn[0]);
+
+const OwnComponent *findOwn(const char *name) {
+    for (const OwnComponent &c : kOwn) {
+        if (!strcmp(name, c.name)) {
+            return &c;
+        }
+    }
+    return NULL;
+}
 
 bool lookup(OMX_HANDLETYPE h, OrigFuncs *out) {
     std::lock_guard<std::mutex> l(gLock);
@@ -270,9 +298,8 @@ OMX_ERRORTYPE BrcmOMXPlugin::makeComponentInstance(
         const OMX_CALLBACKTYPE *callbacks,
         OMX_PTR appData,
         OMX_COMPONENTTYPE **component) {
-    if (!strcmp(name, H264DecoderComponent::kName)) {
-        sp<SoftOMXComponent> codec =
-                new H264DecoderComponent(name, callbacks, appData, component);
+    if (const OwnComponent *c = findOwn(name)) {
+        sp<SoftOMXComponent> codec = c->create(name, callbacks, appData, component);
         OMX_ERRORTYPE err = codec->initCheck();
         if (err != OMX_ErrorNone) {
             codec->prepareForDestruction();
@@ -322,11 +349,11 @@ OMX_ERRORTYPE BrcmOMXPlugin::enumerateComponents(
         OMX_STRING name,
         size_t size,
         OMX_U32 index) {
-    if (index == 0) {
-        strlcpy(name, H264DecoderComponent::kName, size);
+    if (index < kOwnCount) {
+        strlcpy(name, kOwn[index].name, size);
         return OMX_ErrorNone;
     }
-    --index;
+    index -= kOwnCount;
     if (mLibHandle == NULL) {
         return OMX_ErrorNoMore;
     }
@@ -338,8 +365,8 @@ OMX_ERRORTYPE BrcmOMXPlugin::getRolesOfComponent(
         const char *name,
         Vector<String8> *roles) {
     roles->clear();
-    if (!strcmp(name, H264DecoderComponent::kName)) {
-        roles->push(String8(H264DecoderComponent::kRole));
+    if (const OwnComponent *c = findOwn(name)) {
+        roles->push(String8(c->role));
         return OMX_ErrorNone;
     }
 

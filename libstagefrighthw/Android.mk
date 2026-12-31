@@ -3,7 +3,8 @@ include $(CLEAR_VARS)
 
 LOCAL_SRC_FILES := \
     BrcmOMXPlugin.cpp \
-    H264DecoderComponent.cpp
+    H264DecoderComponent.cpp \
+    H264EncoderComponent.cpp
 
 LOCAL_CFLAGS += $(PV_CFLAGS_MINUS_VISIBILITY) -std=gnu++11 -Wno-unused-parameter
 
@@ -14,7 +15,7 @@ LOCAL_C_INCLUDES:= \
       $(TOP)/frameworks/av/media/libstagefright \
       $(TOP)/frameworks/av/media/libstagefright/include \
 
-LOCAL_STATIC_LIBRARIES := libhawaii_h264dec
+LOCAL_STATIC_LIBRARIES := libhawaii_h264dec libhawaii_h264enc
 
 LOCAL_SHARED_LIBRARIES :=    \
         libhardware          \
