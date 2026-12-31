@@ -394,9 +394,16 @@ static int hwc_eventControl(hwc_composer_device_1_t *dev, int, int event, int en
 
 /* ---- queries ---- */
 
-/* The framebuffer driver blanks the panel itself on suspend. */
-static int hwc_blank(hwc_composer_device_1_t *, int disp, int) {
-    return disp == HWC_DISPLAY_PRIMARY ? 0 : -ENODEV;
+static int hwc_blank(hwc_composer_device_1_t *dev, int disp, int blank) {
+    const Framebuffer &fb = ((hwc_context_t *)dev)->fb;
+    if (disp != HWC_DISPLAY_PRIMARY)
+        return -ENODEV;
+    /* The driver switches the panel on here, and off when Android goes to sleep. */
+    if (ioctl(fb.fd, FBIOBLANK, blank ? FB_BLANK_POWERDOWN : FB_BLANK_UNBLANK) < 0) {
+        ALOGE("cannot %s the display: %s", blank ? "blank" : "unblank", strerror(errno));
+        return -errno;
+    }
+    return 0;
 }
 
 static int hwc_query(hwc_composer_device_1_t *dev, int what, int *value) {
