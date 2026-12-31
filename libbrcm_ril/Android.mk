@@ -8,6 +8,7 @@ ril_libs := libcapi2 librpc liblog libcutils libnetutils libdl libcrypto
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := libbrcm_ril
+LOCAL_PROPRIETARY_MODULE := true
 LOCAL_MODULE_TAGS := optional
 LOCAL_SRC_FILES := $(ril_src)
 LOCAL_C_INCLUDES := hardware/ril/include

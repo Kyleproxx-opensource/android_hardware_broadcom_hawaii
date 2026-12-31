@@ -449,7 +449,7 @@ static const CodecProfileLevel kH264Profiles[] = {
 
 static const VideoDecoderComponent::Codec kH264 = {
     H264DecoderComponent::kRole, "video/avc", OMX_VIDEO_CodingAVC, kH264Profiles,
-    sizeof(kH264Profiles) / sizeof(kH264Profiles[0]), "/system/vendor/firmware/h264dec_vce.bin",
+    sizeof(kH264Profiles) / sizeof(kH264Profiles[0]), "/vendor/firmware/h264dec_vce.bin",
 };
 
 H264DecoderComponent::H264DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks,
@@ -468,7 +468,7 @@ static const CodecProfileLevel kMpeg4Profiles[] = {
 
 static const VideoDecoderComponent::Codec kMpeg4 = {
     Mpeg4DecoderComponent::kRole, "video/mp4v-es", OMX_VIDEO_CodingMPEG4, kMpeg4Profiles,
-    sizeof(kMpeg4Profiles) / sizeof(kMpeg4Profiles[0]), "/system/vendor/firmware/mpeg4dec_vce.bin",
+    sizeof(kMpeg4Profiles) / sizeof(kMpeg4Profiles[0]), "/vendor/firmware/mpeg4dec_vce.bin",
 };
 
 Mpeg4DecoderComponent::Mpeg4DecoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks,

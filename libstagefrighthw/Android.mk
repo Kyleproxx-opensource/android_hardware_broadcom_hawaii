@@ -29,6 +29,7 @@ LOCAL_SHARED_LIBRARIES :=    \
 	libstagefright_foundation
 
 LOCAL_MODULE := libstagefrighthw
+LOCAL_PROPRIETARY_MODULE := true
 
 LOCAL_MODULE_TAGS := optional
 include $(BUILD_SHARED_LIBRARY)

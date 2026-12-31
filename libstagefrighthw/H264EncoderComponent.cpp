@@ -19,7 +19,7 @@
 
 namespace android {
 
-static const char kFirmware[] = "/system/vendor/firmware/h264enc_vce.bin";
+static const char kFirmware[] = "/vendor/firmware/h264enc_vce.bin";
 
 const char *const H264EncoderComponent::kName = "OMX.hawaii.video.h264.encoder";
 const char *const H264EncoderComponent::kRole = "video_encoder.avc";

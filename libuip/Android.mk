@@ -3,6 +3,7 @@ LOCAL_PATH := $(call my-dir)
 # Open replacement for Broadcom's libuip.so
 include $(CLEAR_VARS)
 LOCAL_MODULE := libuip
+LOCAL_PROPRIETARY_MODULE := true
 LOCAL_MODULE_TAGS := optional
 LOCAL_WHOLE_STATIC_LIBRARIES := libuip_open
 LOCAL_SHARED_LIBRARIES := liblog libcutils libhardware
