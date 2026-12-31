@@ -10,10 +10,12 @@
 
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
 
+#include <cutils/native_handle.h>
 #include <media/stagefright/omx/SoftVideoEncoderOMXComponent.h>
 
 #include "../libvcodec/H264Encoder.h"
@@ -56,6 +58,8 @@ private:
     bool prepare(const OMX_BUFFERHEADERTYPE *header);
     bool prepareFromMemory(const uint8_t *data);
     bool prepareFromBuffer(const uint8_t *data, size_t size);
+    buffer_handle_t import(buffer_handle_t handle);
+    void dropImported();
     HwImgBuf *wrap(uint32_t phys, uint8_t *virt, uint32_t size, uint32_t stride, uint32_t rows,
                    uint32_t format, uint32_t layout) const;
     bool output();
@@ -66,6 +70,8 @@ private:
     H264Encoder mEncoder;
     RateControl mControl;           /* only for the thread */
     ion_buffer *mInput;             /* pictures from memory are copied to here */
+    /* buffers of the camera by their address, which stays theirs as long as we have them */
+    std::map<uint32_t, native_handle_t *> mImported;
     bool mReady, mStarted, mFailed;
     bool mSentHeaders, mPrependHeaders;
     bool mInputEnded, mOutputEnded;

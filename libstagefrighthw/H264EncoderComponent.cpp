@@ -32,6 +32,17 @@ enum {
 
 enum { kInputBuffers = 4, kOutputBuffers = 4, kOutputSize = 256 * 1024 };
 
+/* more than the camera has */
+enum { kMaxImported = 24 };
+
+static const private_module_t *grallocModule()
+{
+    static const hw_module_t *module;
+    if (!module && hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &module))
+        module = NULL;
+    return reinterpret_cast<const private_module_t *>(module);
+}
+
 static const CodecProfileLevel kProfiles[] = {
     { OMX_VIDEO_AVCProfileBaseline, OMX_VIDEO_AVCLevel4 },
 };
@@ -60,6 +71,7 @@ H264EncoderComponent::H264EncoderComponent(const char *name, const OMX_CALLBACKT
 
 H264EncoderComponent::~H264EncoderComponent()
 {
+    dropImported();
     if (mInput)
         ion_free_buffer(mInput);
 }
@@ -172,7 +184,12 @@ OMX_ERRORTYPE H264EncoderComponent::internalSetParameter(OMX_INDEXTYPE index, co
         mPrependHeaders = ((const PrependSPSPPSToIDRFramesParams *)params)->bEnable;
         return OMX_ErrorNone;
     }
-    return SoftVideoEncoderOMXComponent::internalSetParameter(index, params);
+    const OMX_ERRORTYPE err = SoftVideoEncoderOMXComponent::internalSetParameter(index, params);
+    /* the handles of the camera take less than the buffers of a surface */
+    OMX_PARAM_PORTDEFINITIONTYPE *in = &editPortInfo(kInputPortIndex)->mDef;
+    if (mInputDataIsMeta || in->format.video.eColorFormat == OMX_COLOR_FormatAndroidOpaque)
+        in->nBufferSize = sizeof(VideoNativeHandleMetadata);
+    return err;
 }
 
 OMX_ERRORTYPE H264EncoderComponent::setConfig(OMX_INDEXTYPE index, const OMX_PTR params)
@@ -299,6 +316,7 @@ void H264EncoderComponent::stop()
     while (mBusy)
         mCodeCond.wait(l);
     mPictures.clear();
+    dropImported();
     mStarted = false;
     mInputEnded = mOutputEnded = false;
 }
@@ -352,6 +370,43 @@ bool H264EncoderComponent::prepareFromMemory(const uint8_t *in)
     return ok;
 }
 
+/* The camera runs in another process, so its buffers must be opened here first. */
+buffer_handle_t H264EncoderComponent::import(buffer_handle_t handle)
+{
+    const private_module_t *gralloc = grallocModule();
+    if (!gralloc || !handle || handle->numFds != private_handle_t::kNumFds ||
+            handle->numInts != private_handle_t::kNumInts)
+        return NULL;
+    const uint32_t phys = static_cast<const private_handle_t *>(handle)->img_phys;
+    auto it = mImported.find(phys);
+    if (it != mImported.end())
+        return it->second;
+    if (mImported.size() >= kMaxImported)
+        dropImported();
+    native_handle_t *copy = native_handle_clone(handle);
+    if (!copy)
+        return NULL;
+    if (gralloc->base.registerBuffer(&gralloc->base, copy)) {
+        ALOGE("cannot open a buffer of the camera");
+        native_handle_close(copy);
+        native_handle_delete(copy);
+        return NULL;
+    }
+    mImported[phys] = copy;
+    return copy;
+}
+
+void H264EncoderComponent::dropImported()
+{
+    const private_module_t *gralloc = grallocModule();
+    for (auto &i : mImported) {
+        gralloc->base.unregisterBuffer(&gralloc->base, i.second);
+        native_handle_close(i.second);
+        native_handle_delete(i.second);
+    }
+    mImported.clear();
+}
+
 /* what the camera or a surface has, without a copy */
 bool H264EncoderComponent::prepareFromBuffer(const uint8_t *data, size_t size)
 {
@@ -372,6 +427,9 @@ bool H264EncoderComponent::prepareFromBuffer(const uint8_t *data, size_t size)
         handle = m->pBuffer ? m->pBuffer->handle : NULL;
     } else if (type == kMetadataBufferTypeGrallocSource && size >= sizeof(VideoGrallocMetadata)) {
         handle = ((const VideoGrallocMetadata *)data)->pHandle;
+    } else if (type == kMetadataBufferTypeNativeHandleSource &&
+            size >= sizeof(VideoNativeHandleMetadata)) {
+        handle = import(((const VideoNativeHandleMetadata *)data)->pHandle);
     }
     private_handle_t *h = static_cast<private_handle_t *>(const_cast<native_handle_t *>(handle));
     if (!h || h->numInts != private_handle_t::kNumInts || !h->mm || !h->img_size ||
