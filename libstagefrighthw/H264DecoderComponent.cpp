@@ -62,7 +62,8 @@ H264DecoderComponent::H264DecoderComponent(const char *name, const OMX_CALLBACKT
                                  sizeof(kProfiles) / sizeof(kProfiles[0]), 320, 240, callbacks,
                                  appData, component),
     mV3d(getV3DComposer()), mIsp(getISPComposer()), mReady(false), mNative(false), mRows(),
-    mFirst(0), mSerial(0), mRowsReady(0), mWaitWork(NULL), mWaitSerial(0), mStop(false), mSelf(*component)
+    mFirst(0), mSerial(0), mRowsReady(0), mWaitWork(NULL), mWaitSerial(0), mStop(false),
+    mSelf(*component)
 {
     restart();
     initPorts(kInputBuffers, kInputSize, kOutputBuffers, "video/avc", 2u);

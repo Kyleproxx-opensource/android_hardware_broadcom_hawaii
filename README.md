@@ -20,4 +20,5 @@ The OpenGL ES driver has its own repository, `hardware/broadcom/hawaii-gles`, wh
 and `libuip` from here.
 
 The H.264 encoder and the MPEG-4 decoder are still Broadcom's binaries, from the vendor repository.
-So is the small program that runs on the video processor, which the H.264 decoder loads as a firmware.
+So is the small program that runs on the video processor, which the H.264 decoder loads as
+firmware.
