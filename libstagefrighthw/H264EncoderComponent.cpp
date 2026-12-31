@@ -6,10 +6,11 @@
 
 #include <string.h>
 
-#include <OMX_IndexExt.h>
 #include <cutils/log.h>
 #include <media/IOMX.h>
 #include <media/hardware/HardwareAPI.h>
+#include <media/openmax/OMX_IndexExt.h>
+#include <nativebase/nativebase.h>
 #include <ui/Fence.h>
 
 #include "../gralloc/WrapMemHandle.h"

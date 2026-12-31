@@ -14,7 +14,7 @@
 #include <mutex>
 #include <thread>
 
-#include "include/SoftVideoDecoderOMXComponent.h"
+#include <media/stagefright/omx/SoftVideoDecoderOMXComponent.h>
 
 #include "../libvcodec/VideoDecoder.h"
 
@@ -33,8 +33,8 @@ public:
         const char *firmware;
     };
 
-    virtual OMX_ERRORTYPE initCheck() const;
-    virtual void prepareForDestruction();
+    virtual OMX_ERRORTYPE initCheck() const override;
+    virtual void prepareForDestruction() override;
 
 protected:
     /* takes over the decoder */
@@ -43,13 +43,13 @@ protected:
                           OMX_COMPONENTTYPE **component);
     virtual ~VideoDecoderComponent();
 
-    virtual void onQueueFilled(OMX_U32 portIndex);
-    virtual void onPortFlushCompleted(OMX_U32 portIndex);
-    virtual void onReset();
+    virtual void onQueueFilled(OMX_U32 portIndex) override;
+    virtual void onPortFlushCompleted(OMX_U32 portIndex) override;
+    virtual void onReset() override;
 
-    virtual OMX_ERRORTYPE internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params);
-    virtual OMX_ERRORTYPE internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params);
-    virtual OMX_ERRORTYPE getExtensionIndex(const char *name, OMX_INDEXTYPE *index);
+    virtual OMX_ERRORTYPE internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params) override;
+    virtual OMX_ERRORTYPE internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params) override;
+    virtual OMX_ERRORTYPE getExtensionIndex(const char *name, OMX_INDEXTYPE *index) override;
 
 private:
     void restart();

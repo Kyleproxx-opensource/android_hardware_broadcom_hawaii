@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-#include "include/SoftVideoEncoderOMXComponent.h"
+#include <media/stagefright/omx/SoftVideoEncoderOMXComponent.h>
 
 #include "../libvcodec/H264Encoder.h"
 #include "../libvcodec/RateControl.h"
@@ -28,20 +28,20 @@ public:
 
     H264EncoderComponent(const char *name, const OMX_CALLBACKTYPE *callbacks, OMX_PTR appData,
                          OMX_COMPONENTTYPE **component);
-    virtual OMX_ERRORTYPE initCheck() const;
-    virtual void prepareForDestruction();
+    virtual OMX_ERRORTYPE initCheck() const override;
+    virtual void prepareForDestruction() override;
 
 protected:
     virtual ~H264EncoderComponent();
 
-    virtual void onQueueFilled(OMX_U32 portIndex);
-    virtual void onPortFlushCompleted(OMX_U32 portIndex);
-    virtual void onReset();
+    virtual void onQueueFilled(OMX_U32 portIndex) override;
+    virtual void onPortFlushCompleted(OMX_U32 portIndex) override;
+    virtual void onReset() override;
 
-    virtual OMX_ERRORTYPE internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params);
-    virtual OMX_ERRORTYPE internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params);
-    virtual OMX_ERRORTYPE setConfig(OMX_INDEXTYPE index, const OMX_PTR params);
-    virtual OMX_ERRORTYPE getExtensionIndex(const char *name, OMX_INDEXTYPE *index);
+    virtual OMX_ERRORTYPE internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params) override;
+    virtual OMX_ERRORTYPE internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params) override;
+    virtual OMX_ERRORTYPE setConfig(OMX_INDEXTYPE index, const OMX_PTR params) override;
+    virtual OMX_ERRORTYPE getExtensionIndex(const char *name, OMX_INDEXTYPE *index) override;
 
 private:
     struct Picture {

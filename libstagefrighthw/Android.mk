@@ -8,17 +8,13 @@ LOCAL_SRC_FILES := \
 
 LOCAL_CFLAGS += $(PV_CFLAGS_MINUS_VISIBILITY) -std=gnu++11 -Wno-unused-parameter
 
-LOCAL_C_INCLUDES:= \
-      $(TOP)/frameworks/native/include/media/openmax \
-      $(TOP)/frameworks/native/include/media/hardware \
-      $(TOP)/system/core/include \
-      $(TOP)/frameworks/av/media/libstagefright \
-      $(TOP)/frameworks/av/media/libstagefright/include \
-
 LOCAL_STATIC_LIBRARIES := libhawaii_vdec libhawaii_h264enc
+
+LOCAL_HEADER_LIBRARIES := media_plugin_headers
 
 LOCAL_SHARED_LIBRARIES :=    \
         libhardware          \
+        libnativewindow      \
         libstagefright_omx   \
         libuip               \
         libbinder            \
