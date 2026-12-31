@@ -499,7 +499,7 @@ static bool makeTiles(const Plane &src, const Plane &dst, bool cropped, int step
             if (a.w <= 128)
                 t.flags |= TILE_NARROW;
             inputOffsets(src, a.x, a.y, &t);
-            outputOffsets(dst, t.out.x, t.out.y, &t);
+            outputOffsets(dst, dst.left + t.out.x, dst.top + t.out.y, &t);
             tiles->push_back(t);
         }
         if (!tiles->empty())
@@ -592,9 +592,13 @@ bool IspComposer::submit(HwImgBuf *srcBuf, HwImgBuf *dstBuf, HwImgOp *op)
     src.w = right - left;
     src.h = bottom - top;
     op->getRect(&left, &top, &right, &bottom);
+    /* chroma has half the resolution */
+    dst.left = left & ~1u;
+    dst.top = top & ~1u;
     dst.w = right - left;
     dst.h = bottom - top;
-    if (!src.w || !src.h || src.w > src.width || src.h > src.height || dst.w > dst.width)
+    if (!src.w || !src.h || src.w > src.width || src.h > src.height ||
+            dst.w > dst.width - dst.left)
         return false;
 
     const bool cropped = src.w != src.width || src.h != src.height;
