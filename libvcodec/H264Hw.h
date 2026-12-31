@@ -24,7 +24,8 @@
 #define H264_NO_REF 0xff
 #define H264_REF_BOTTOM 0x80
 
-/* memory of one picture: NV12 in columns of 128 bytes (LAYOUT_STRIPE128 of libuip), and its motion vectors */
+/* memory of one picture: NV12 in columns of 128 bytes (LAYOUT_STRIPE128 of libuip), and
+ * its motion vectors */
 struct HwPicture {
     ion_buffer *yuv;
     ion_buffer *motion;

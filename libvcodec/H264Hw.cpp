@@ -485,7 +485,7 @@ bool H264Hw::unpackCabac(const HwSlice &s, uint32_t ctl, Job *job, uint32_t *len
     volatile uint32_t *wr = (uint32_t *)(virt + CABAC_WRITE_CTX);
     /* the dummy command of channel 0 */
     uint32_t dummy = phys + CABAC_DUMMY;
-    virt[CABAC_DUMMY] = virt[CABAC_DUMMY + 1] = virt[CABAC_DUMMY + 2] = virt[CABAC_DUMMY + 3] = 0xff;
+    memset(virt + CABAC_DUMMY, 0xff, 4);
     rd[0] = __builtin_bswap32(dummy);
     rd[1] = __builtin_bswap32(dummy + 0x7f);
     rd[2] = rd[3] = 0;
@@ -511,7 +511,8 @@ bool H264Hw::unpackCabac(const HwSlice &s, uint32_t ctl, Job *job, uint32_t *len
     uint32_t table = h.type == SLICE_I ? 0 : h.cabacInitIdc + 1;
     uint32_t x = (h.firstMb % mMbWidth) << h.mbaff, y = h.firstMb / mMbWidth;
     static const uint8_t kField[8] = { 0x0, 0x8, 0x0, 0x4, 0xc, 0x8, 0xc, 0x4 };
-    uint32_t place = h.type | kField[(ctl & 0xe0) >> 5] | std::min<uint32_t>(h.refCount[0], 31) << 4 |
+    uint32_t place = h.type | kField[(ctl & 0xe0) >> 5] |
+                     std::min<uint32_t>(h.refCount[0], 31) << 4 |
                      std::min<uint32_t>(h.refCount[1], 31) << 10 | x << 16 | y << 24;
 
     uint8_t *cmd = virt + CABAC_COMMANDS;

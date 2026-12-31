@@ -19,5 +19,5 @@ source tree: `hardware/broadcom/hawaii`. Used and tested on the Samsung GT-S7580
 The OpenGL ES driver has its own repository, `hardware/broadcom/hawaii-gles`, which needs `gralloc`
 and `libuip` from here.
 
-The H.264 encoder and the MPEG-4 decoder are still Broadcom's binaries, from the vendor repository. So
-is the small program that runs on the video processor, which the H.264 decoder loads as a firmware.
+The H.264 encoder and the MPEG-4 decoder are still Broadcom's binaries, from the vendor repository.
+So is the small program that runs on the video processor, which the H.264 decoder loads as a firmware.
