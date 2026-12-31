@@ -10,6 +10,7 @@ source tree: `hardware/broadcom/hawaii`. Used and tested on the Samsung GT-S7580
 | `hwcomposer` | Display composition |
 | `camera` | Camera HAL |
 | `audio` | Audio HAL and its policy file |
+| `gps` | GPS HAL, talks to Broadcom's GPS service |
 | `libvcodec` | H.264 and MPEG-4 decoder, H.264 encoder for the video hardware |
 | `libstagefrighthw` | Connects the video codecs to Android |
 | `libuip` | Scaling and colour conversion on the ISP and the 3D block |
