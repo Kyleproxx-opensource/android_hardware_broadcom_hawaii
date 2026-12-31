@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compares the open gralloc with the vendor one under qemu-arm.
-# Usage: run.sh <android top>   (after building gralloc.hawaii, libuip_mock and
+# Usage: run.sh <android top> <closed gralloc.hawaii.so>   (after building gralloc.hawaii, libuip_mock and
 # gralloc_hawaii_difftest; needs a docker image with qemu-arm-static, $QEMU_IMAGE)
 set -e
 TOP=$(cd "$1" && pwd)
@@ -10,7 +10,7 @@ find_mod() { find "$OUT/obj" -path "*$1_intermediates/LINKED/*" -type f | head -
 cp "$(find_mod libuip_mock)" "$T/libuip.so"
 cp "$(find_mod gralloc_hawaii_difftest)" "$T/difftest"
 cp "$(find_mod gralloc.hawaii)" "$T/open.so"
-cp "$TOP/vendor/samsung/kyleproxx/proprietary/lib/hw/gralloc.hawaii.so" "$T/vendor.so"
+cp "$2" "$T/vendor.so"
 for v in vendor open; do
     timeout 900 docker run --rm --security-opt seccomp=unconfined -v "$OUT/system:/system:ro" -v "$T:/t:ro" \
         -e LD_LIBRARY_PATH=/t:/system/lib "${QEMU_IMAGE:-los14-qemu}" \

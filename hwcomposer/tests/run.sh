@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compares the open hwcomposer with the vendor one under qemu-arm.
-# Usage: run.sh <android top>, see gralloc/tests/run.sh
+# Usage: run.sh <android top> <closed hwcomposer.hawaii.so>, see gralloc/tests/run.sh
 TOP=$(cd "$1" && pwd)
 OUT=$TOP/out/target/product/kyleproxx
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -9,7 +9,7 @@ cp "$(find_mod libuip_mock)" "$T/libuip.so"
 cp "$(find_mod libhwc_env)" "$T/env.so"
 cp "$(find_mod hwc_hawaii_difftest)" "$T/difftest"
 cp "$(find_mod hwcomposer.hawaii)" "$T/open.so"
-cp "$TOP/vendor/samsung/kyleproxx/proprietary/lib/hw/hwcomposer.hawaii.so" "$T/vendor.so"
+cp "$2" "$T/vendor.so"
 rc=0
 for c in 0 1 2 3 4 5 6 7 8 9; do
     for v in vendor open; do
