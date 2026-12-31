@@ -24,7 +24,7 @@
 #define H264_NO_REF 0xff
 #define H264_REF_BOTTOM 0x80
 
-/* memory of one picture: NV12 in columns of 128 bytes, and its motion vectors */
+/* memory of one picture: NV12 in columns of 128 bytes (LAYOUT_STRIPE128 of libuip), and its motion vectors */
 struct HwPicture {
     ion_buffer *yuv;
     ion_buffer *motion;
@@ -70,8 +70,11 @@ public:
     /* jobs that the kernel reported as failed */
     unsigned failed() const { return mFailed; }
 
+    /* for others to wait for */
+    mm_context *context() const { return mVce; }
+
     unsigned stride() const { return mStripe / 128; }       /* lines per column */
-    unsigned lumaSize() const { return mLuma; }             /* luma bytes per column */
+    unsigned lumaSize() const { return mLuma; }             /* from luma to chroma */
 
 private:
     /* what a slice in flight needs */
@@ -101,7 +104,7 @@ private:
     Job mJobs[8];
     unsigned mJob;
 
-    unsigned mMbWidth, mMbHeight, mLuma, mStripe, mColumns, mMotionSize;
+    unsigned mMbWidth, mMbHeight, mLuma, mStripe, mColumns, mPictureSize, mMotionSize;
 
     const HwPicture *mCur;
     int32_t mCurPoc[2];

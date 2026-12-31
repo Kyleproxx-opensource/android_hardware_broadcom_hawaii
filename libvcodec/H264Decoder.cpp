@@ -13,9 +13,9 @@
 #include "H264Decoder.h"
 
 H264Decoder::H264Decoder() :
-    mPpss(256), mSps(), mDpbSize(0), mReorder(0), mErrors(0), mTime(0),
+    mPpss(256), mSps(), mDpbSize(0), mReorder(0), mErrors(0), mUnsupported(false), mTime(0),
     mPrevPocMsb(0), mPrevPocLsb(0), mPrevFrameNum(0), mPrevRefFrameNum(0), mFrameNumOffset(0),
-    mPrevReset(false), mStarted(false)
+    mPrevReset(false), mStarted(false), mOpenStart(false), mStartPoc(0)
 {
     for (Sps &s : mSpss)
         s = Sps();
@@ -59,8 +59,9 @@ static unsigned dpbFrames(const Sps &s)
 bool H264Decoder::activate(const Sps &sps)
 {
     if (!mSps.valid || !mSps.sameSize(sps)) {
-        if (sps.mbWidth > 120 || sps.mbHeight > 120) {
+        if (sps.mbWidth > 120 || sps.mbHeight > 120 || sps.mbWidth * sps.mbHeight > 8704) {
             ALOGE("%ux%u is too large", sps.mbWidth * 16, sps.mbHeight * 16);
+            mUnsupported = true;
             return false;
         }
         showAll();
@@ -68,15 +69,7 @@ bool H264Decoder::activate(const Sps &sps)
         if (!mHw.configure(sps))
             return false;
         /* what is still in use goes when it comes back */
-        if (mFree)
-            for (HwPicture *p : *mFree)
-                H264Hw::freePicture(p);
-        mFree = std::shared_ptr<std::vector<HwPicture *>>(new std::vector<HwPicture *>(),
-                [](std::vector<HwPicture *> *list) {
-            for (HwPicture *p : *list)
-                H264Hw::freePicture(p);
-            delete list;
-        });
+        mFree = std::make_shared<Pool>();
     }
     mSps = sps;
     mDpbSize = dpbFrames(sps);
@@ -84,24 +77,35 @@ bool H264Decoder::activate(const Sps &sps)
     return true;
 }
 
+H264Decoder::Pool::~Pool()
+{
+    for (HwPicture *p : pics)
+        H264Hw::freePicture(p);
+}
+
 std::shared_ptr<HwPicture> H264Decoder::newMemory()
 {
-    HwPicture *pic;
-    if (!mFree->empty()) {
-        pic = mFree->back();
-        mFree->pop_back();
-    } else {
-        pic = mHw.allocPicture();
-        if (!pic)
-            return std::shared_ptr<HwPicture>();
+    HwPicture *pic = NULL;
+    {
+        std::lock_guard<std::mutex> l(mFree->lock);
+        if (!mFree->pics.empty()) {
+            pic = mFree->pics.back();
+            mFree->pics.pop_back();
+        }
     }
-    std::weak_ptr<std::vector<HwPicture *>> home = mFree;
+    if (!pic)
+        pic = mHw.allocPicture();
+    if (!pic)
+        return std::shared_ptr<HwPicture>();
+    std::weak_ptr<Pool> home = mFree;
     return std::shared_ptr<HwPicture>(pic, [home](HwPicture *p) {
-        std::shared_ptr<std::vector<HwPicture *>> list = home.lock();
-        if (list)
-            list->push_back(p);
-        else
+        std::shared_ptr<Pool> pool = home.lock();
+        if (pool) {
+            std::lock_guard<std::mutex> l(pool->lock);
+            pool->pics.push_back(p);
+        } else {
             H264Hw::freePicture(p);
+        }
     });
 }
 
@@ -140,6 +144,10 @@ void H264Decoder::nal(const uint8_t *data, size_t size, int64_t time)
             mSpss[id] = sps;
         else
             ++mErrors;
+        mUnsupported = true;
+        for (const Sps &known : mSpss)
+            if (known.valid)
+                mUnsupported = false;
         break;
     }
     case 8: {
@@ -613,6 +621,12 @@ void H264Decoder::endPicture()
         intra = intra && s.header.type == SLICE_I;
     if (!mStarted && !intra)
         return;         /* nothing to predict from */
+    if (!mStarted) {
+        mOpenStart = !h.idr;
+        mStartPoc = INT32_MIN;
+    }
+    if (h.idr)
+        mOpenStart = false;
     mStarted = true;
 
     PictureRef cur = mField;
@@ -631,6 +645,13 @@ void H264Decoder::endPicture()
     }
     computePoc(h, cur.get());
     updateWraps(h.frameNum);
+    int32_t poc = h.field ? cur->poc[h.bottom] : std::min(cur->poc[0], cur->poc[1]);
+    if (mOpenStart) {
+        if (mStartPoc == INT32_MIN)
+            mStartPoc = poc;
+        else if (poc < mStartPoc && !h.nalRefIdc && !second)
+            return;     /* shown before the first picture, refers to what came before that */
+    }
 
     HwRef refs[H264_SLOTS];
     memset(refs, 0, sizeof(refs));
@@ -646,7 +667,6 @@ void H264Decoder::endPicture()
     }
 
     mHw.beginPicture(cur->hw.get(), cur->poc, h.nalRefIdc, refs);
-    int32_t poc = h.field ? cur->poc[h.bottom] : std::min(cur->poc[0], cur->poc[1]);
     uint32_t allMbs = mSps.mbWidth * mSps.mbHeight >> (h.field || h.mbaff);
     for (size_t i = 0; i < slices.size(); ++i) {
         const Slice &s = slices[i];

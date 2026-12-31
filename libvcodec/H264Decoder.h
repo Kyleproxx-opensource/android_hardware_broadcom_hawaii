@@ -9,13 +9,15 @@
 
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "H264Hw.h"
 
 struct H264Frame {
     std::shared_ptr<HwPicture> pic;     /* free for reuse once nobody has it any more */
-    unsigned stride, lumaSize;          /* of a column: lines, luma bytes */
+    unsigned stride;                    /* lines from one column to the next */
+    unsigned lumaSize;                  /* bytes from luma to chroma */
     unsigned width, height;             /* whole macroblocks */
     unsigned cropLeft, cropTop, cropWidth, cropHeight;
     bool monochrome;
@@ -41,7 +43,10 @@ public:
     bool getFrame(H264Frame *frame);
     /* before a frame is used */
     void wait() { mHw.wait(); }
+    mm_context *context() const { return mHw.context(); }
     unsigned errors() const { return mErrors; }
+    /* the stream needs something that the hardware or this code can't do */
+    bool unsupported() const { return mUnsupported; }
 
 private:
     struct Slice {
@@ -85,6 +90,14 @@ private:
     };
     typedef std::vector<Ref> RefList;
 
+    /* unused memory; frames come back from the threads that used them */
+    struct Pool {
+        std::mutex lock;
+        std::vector<HwPicture *> pics;
+
+        ~Pool();
+    };
+
     bool activate(const Sps &sps);
     std::shared_ptr<HwPicture> newMemory();
     void computePoc(const SliceHeader &h, Picture *pic);
@@ -111,6 +124,7 @@ private:
     Sps mSps;                           /* the one in use */
     unsigned mDpbSize, mReorder;
     unsigned mErrors;
+    bool mUnsupported;
 
     std::vector<Slice> mSlices;         /* of the picture that is being collected */
     int64_t mTime;
@@ -118,13 +132,15 @@ private:
     std::vector<PictureRef> mDpb;
     PictureRef mField;                  /* a first field that waits for the second */
     std::deque<H264Frame> mOutput;
-    std::shared_ptr<std::vector<HwPicture *>> mFree;
+    std::shared_ptr<Pool> mFree;
 
     /* the reference picture before, for the picture order count */
     int32_t mPrevPocMsb, mPrevPocLsb;
     int32_t mPrevFrameNum, mPrevRefFrameNum, mFrameNumOffset;
     bool mPrevReset;                    /* the picture before had a marking command 5 */
     bool mStarted;                      /* there was a picture to start from */
+    bool mOpenStart;                    /* and it was not an IDR picture */
+    int32_t mStartPoc;
 };
 
 #endif

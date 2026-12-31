@@ -152,7 +152,7 @@ static bool reserve(ion_buffer **buf, uint32_t size)
 
 H264Hw::H264Hw() :
     mVce(NULL), mCabac(NULL), mTopContext(NULL), mCabacMem(NULL), mJobs(), mJob(0),
-    mMbWidth(0), mMbHeight(0), mLuma(0), mStripe(0), mColumns(0), mMotionSize(0),
+    mMbWidth(0), mMbHeight(0), mLuma(0), mStripe(0), mColumns(0), mPictureSize(0), mMotionSize(0),
     mCur(NULL), mCurReference(false), mRefs(), mSlices(0), mConcealRef(0), mFlushFirst(false),
     mFailed(0)
 {
@@ -229,6 +229,13 @@ bool H264Hw::configure(const Sps &sps)
     mLuma = stripeLuma(128, height);
     mStripe = stripeSize(128, height);
     mColumns = (mMbWidth * 16 + 127) / 128;
+    mPictureSize = mColumns * mStripe;
+    if (height > 1344) {
+        /* what libuip expects for tall pictures: the luma of all columns, then their chroma */
+        mStripe = mLuma | 4096;
+        mLuma = mStripe * mColumns;
+        mPictureSize = mLuma * 2;
+    }
     /* 80 bytes per macroblock, rows go in pairs */
     mMotionSize = mMbWidth * ((mMbHeight + 1) & ~1) * 0x50;
     return true;
@@ -238,7 +245,7 @@ HwPicture *H264Hw::allocPicture()
 {
     HwPicture *pic = new HwPicture();
     /* the cache of the chip sees one window of 256 MB */
-    pic->yuv = ion_alloc_buffer(mColumns * mStripe, 0, 0, ION_CODEC | ION_FLAG_256M);
+    pic->yuv = ion_alloc_buffer(mPictureSize, 0, 0, ION_CODEC | ION_FLAG_256M);
     pic->motion = ion_alloc_buffer(ALIGN_UP(mMotionSize, 4096u), 0, 0, ION_CODEC);
     if (!pic->yuv || !pic->motion) {
         freePicture(pic);

@@ -22,3 +22,11 @@ LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
 LOCAL_MODULE := h264dec
 LOCAL_MODULE_TAGS := tests
 include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_SRC_FILES := codectest.cpp
+LOCAL_C_INCLUDES := frameworks/native/include/media/openmax
+LOCAL_SHARED_LIBRARIES := libbinder libgui libmedia libstagefright libstagefright_foundation libutils
+LOCAL_MODULE := codectest
+LOCAL_MODULE_TAGS := tests
+include $(BUILD_EXECUTABLE)
