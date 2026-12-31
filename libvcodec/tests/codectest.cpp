@@ -7,7 +7,8 @@
  * Decodes an H.264 stream through Android's media service, as an app would. With -s the pictures
  * go to a surface of the screen's compositor, otherwise their visible part is written as planar
  * YUV 4:2:0. Also checks that every time stamp comes out only once.
- * With FLUSHES=n in the environment it starts over n times in the middle.
+ * With FLUSHES=n in the environment it starts over n times in the middle. MAX=1280x720 announces
+ * that the size may change up to this one. GAPS=ms shows after which pictures it took longer.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +105,12 @@ int main(int argc, char **argv)
     format->setInt32("width", atoi(argv[2]));
     format->setInt32("height", atoi(argv[3]));
     format->setInt32("max-input-size", largest);
+    int maxWidth, maxHeight;
+    if (getenv("MAX") && sscanf(getenv("MAX"), "%dx%d", &maxWidth, &maxHeight) == 2) {
+        format->setInt32("max-width", maxWidth);
+        format->setInt32("max-height", maxHeight);
+    }
+    const double gap = getenv("GAPS") ? atof(getenv("GAPS")) / 1000 : 1e9;
     status_t err = codec->configure(format, surface, NULL, 0);
     if (!err)
         err = codec->start();
@@ -116,6 +123,7 @@ int main(int argc, char **argv)
     codec->getOutputBuffers(&outputs);
 
     double start = now(), progress = start;
+    double last = start;
     size_t next = 0, frames = 0, twice = 0;
     std::set<int64_t> times;
     int32_t stride = 0, rows = 0, left = 0, top = 0, right = -1, bottom = -1;
@@ -155,6 +163,9 @@ int main(int argc, char **argv)
         } else {
             ended = flags & MediaCodec::BUFFER_FLAG_EOS;
             if (size) {
+                if (now() - last > gap)
+                    fprintf(stderr, "%.1f ms after picture %zu\n", (now() - last) * 1000, frames);
+                last = now();
                 ++frames;
                 twice += !times.insert(time).second;
             }
