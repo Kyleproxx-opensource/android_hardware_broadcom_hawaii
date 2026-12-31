@@ -13,7 +13,7 @@
 #include <set>
 #include <vector>
 
-#include "Mpeg4Syntax.h"
+#include "Mpeg4Rewriter.h"
 #include "VceHw.h"
 
 class Mpeg4Decoder : public VideoDecoder {
@@ -33,9 +33,6 @@ public:
     virtual bool unsupported() const { return mUnsupported; }
 
 private:
-    struct Program;
-    static const Program kPrograms[2];
-
     /* what a picture in flight needs */
     struct Job {
         ion_buffer *program;
@@ -56,7 +53,8 @@ private:
     int64_t updateTime(const Vop &vop);
     bool decode(const Vop &vop, int64_t ticks, const uint8_t *data, size_t size,
                 const HwPicture &cur);
-    void setTimes(const Vop &vop, int64_t ticks);
+    int fieldsFromPast(int64_t ticks);
+    void setTimes(int64_t ticks);
     void fillState(const Vop &vop, size_t size, uint8_t *state) const;
     void show(const std::shared_ptr<HwPicture> &pic);
     void showWaiting();
@@ -71,6 +69,9 @@ private:
     PictureMemory mMemory;
 
     Vol mVol;
+    std::vector<uint8_t> mRewritten;    /* a picture the program would not decode right */
+    std::vector<FieldMotion> mMotions;  /* of the future picture */
+    bool mFieldMotion;                  /* it has some for fields */
     uint8_t mVersion;               /* of the visual object */
     unsigned mMbWidth, mMbHeight;
     bool mUnsupported;

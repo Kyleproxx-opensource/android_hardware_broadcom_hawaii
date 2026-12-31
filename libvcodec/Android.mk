@@ -7,7 +7,7 @@ LOCAL_PATH := $(call my-dir)
 include $(CLEAR_VARS)
 LOCAL_SRC_FILES := \
     H264Syntax.cpp H264Hw.cpp H264Decoder.cpp \
-    Mpeg4Syntax.cpp Mpeg4Decoder.cpp \
+    Mpeg4Syntax.cpp Mpeg4Tables.cpp Mpeg4Rewriter.cpp Mpeg4Decoder.cpp \
     VceHw.cpp
 LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
 LOCAL_CLANG := true

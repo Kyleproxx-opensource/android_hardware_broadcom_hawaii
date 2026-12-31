@@ -43,21 +43,12 @@
 #define MOTION_SIZE         32      /* per macroblock */
 #define NO_REF              0xff
 
-/* The firmware has two programs, for pictures with and without data partitioning: the data and
- * then the code of each. */
-struct Mpeg4Decoder::Program {
-    uint32_t offset;                /* in the firmware */
-    uint32_t place;                 /* in the memory of a job */
-    uint32_t dataSize, codeSize, start;
-    uint32_t state;                 /* where in the data the decoder's state is */
-};
-
-const Mpeg4Decoder::Program Mpeg4Decoder::kPrograms[2] = {
-    { 0, 0, 3624, 14316, 0x344c, 0xc8 },
-    { 3624 + 14316, 0x5000, 6660, 12668, 0x2ddc, 0xc08 },
-};
-static const uint32_t kFirmwareSize = 3624 + 14316 + 6660 + 12668;
-static const uint32_t kEnd = 7;
+/* the firmware: data and code of the program */
+#define VCE_DATA_SIZE   3624
+#define VCE_CODE_SIZE   14316
+#define VCE_START       0x344c
+#define VCE_END         7
+#define VCE_STATE       0xc8        /* where in the data the decoder's state is */
 
 /* the state: the headers, as the vendor's code keeps them */
 enum {
@@ -65,8 +56,8 @@ enum {
     ST_WIDTH = 0x28, ST_HEIGHT = 0x2a, ST_INTERLACED = 0x2c, ST_OBMC_DISABLE = 0x2d,
     ST_SPRITE_ENABLE = 0x2e, ST_WARPING_POINTS = 0x2f, ST_WARPING_ACCURACY = 0x30,
     ST_QUANT_BITS = 0x35, ST_MPEG_QUANT = 0x3a, ST_QUARTER_PEL = 0x3d,
-    ST_COMPLEXITY_DISABLE = 0x3e, ST_RESYNC_DISABLE = 0x4e, ST_PARTITIONED = 0x4f,
-    ST_REVERSIBLE = 0x54, ST_INTRA_MATRIX = 0x57, ST_INTER_MATRIX = 0x97,
+    ST_COMPLEXITY_DISABLE = 0x3e, ST_RESYNC_DISABLE = 0x4e,
+    ST_INTRA_MATRIX = 0x57, ST_INTER_MATRIX = 0x97,
     ST_MB_WIDTH = 0xda, ST_MB_HEIGHT = 0xdc, ST_REF0 = 0xde, ST_REF1 = 0xdf, ST_LENGTH = 0xe8,
     ST_TYPE = 0xec, ST_MODULO_TIME = 0xf0, ST_TIME_INCREMENT = 0xf4, ST_CODED = 0xf6,
     ST_ROUNDING = 0xfc, ST_DC_THRESHOLD = 0x109, ST_TOP_FIRST = 0x10a, ST_ALTERNATE_SCAN = 0x10b,
@@ -106,7 +97,7 @@ void Mpeg4Decoder::jobDone(void *cookie, uint32_t status, uint32_t id, void *)
 
 bool Mpeg4Decoder::init(const char *path)
 {
-    if (!loadFirmware(path, kFirmwareSize, &mFirmware))
+    if (!loadFirmware(path, VCE_DATA_SIZE + VCE_CODE_SIZE, &mFirmware))
         return false;
     mVce = mm_open(MM_H264, jobDone, this);
     if (!mVce) {
@@ -117,12 +108,10 @@ bool Mpeg4Decoder::init(const char *path)
         return false;
     memset(mTopContext->virt, 0, TOP_CONTEXT_SIZE);
     for (Job &j : mJobs) {
-        /* both programs, and where the data goes afterwards */
-        if (!ionReserve(&j.program, 0xc000))
+        /* the program, and where the data goes afterwards */
+        if (!ionReserve(&j.program, 0x6000))
             return false;
-        for (const Program &p : kPrograms)
-            memcpy(j.program->virt + p.place, (const uint8_t *)&mFirmware[0] + p.offset,
-                   p.dataSize + p.codeSize);
+        memcpy(j.program->virt, &mFirmware[0], VCE_DATA_SIZE + VCE_CODE_SIZE);
     }
     return true;
 }
@@ -263,6 +252,25 @@ void Mpeg4Decoder::picture(const uint8_t *data, size_t size, int64_t time)
         mFuture.pic = pic;
         mFuture.ticks = ticks;
     }
+    if (mVol.dataPartitioned && !b) {
+        /* there is a program for this too, but it makes mistakes */
+        if (mergePartitions(data, size, mVol, vop, &mRewritten)) {
+            data = &mRewritten[0];
+            size = mRewritten.size();
+        }
+    }
+    if (mVol.interlaced && !mVol.dataPartitioned && mReorder) {
+        if (!b) {
+            mFieldMotion = vop.type == VOP_P && readFieldMotion(data, size, mVol, vop, &mMotions);
+        } else {
+            const int past = fieldsFromPast(ticks), whole = fieldsFromPast(mFuture.ticks);
+            if (mFieldMotion && past > 0 && past < whole &&
+                    writeFieldDirect(data, size, mVol, &vop, mMotions, past, whole, &mRewritten)) {
+                data = &mRewritten[0];
+                size = mRewritten.size();
+            }
+        }
+    }
     if (!decode(vop, ticks, data, size, *pic))
         ++mErrors;
     if (b || !mReorder)
@@ -285,8 +293,19 @@ static uint32_t fraction(int32_t part, int32_t whole, bool invert)
     return bits << 16 | ((invert ? -v : v) & 0xffff);
 }
 
+/* time from the past picture to another in fields, for which the first distance between two
+ * pictures is taken as that of all */
+int Mpeg4Decoder::fieldsFromPast(int64_t ticks)
+{
+    if (!mFieldDistance)
+        mFieldDistance = std::max<int64_t>(ticks - mPast.ticks, 1);
+    const int64_t step = mFieldDistance;
+    const auto pictures = [step](int64_t t) { return (t + step / 2) / step; };
+    return (pictures(ticks) - pictures(mPast.ticks)) * 2;
+}
+
 /* where a B picture is between its two references, for direct mode */
-void Mpeg4Decoder::setTimes(const Vop &vop, int64_t ticks)
+void Mpeg4Decoder::setTimes(int64_t ticks)
 {
     int32_t past = ticks - mPast.ticks, whole = mFuture.ticks - mPast.ticks;
     if (past <= 0 || past >= whole) {
@@ -294,29 +313,8 @@ void Mpeg4Decoder::setTimes(const Vop &vop, int64_t ticks)
         past = 1;
         whole = 2;
     }
-    if (!mFieldDistance)
-        mFieldDistance = past;
     mRegs.write(SINT_DIRECT0, fraction(past, whole, false));
     mRegs.write(SINT_DIRECT1, fraction(whole - past, whole, true));
-    if (!mVol.interlaced)
-        return;
-
-    /* the same for blocks with fields: from top to bottom, of the same kind, bottom to top */
-    const int64_t step = mFieldDistance;
-    const auto pictures = [step](int64_t t) { return (t + step / 2) / step; };
-    const int64_t start = pictures(mPast.ticks);
-    const int32_t fieldPast = (pictures(ticks) - start) * 2;
-    const int32_t fieldWhole = (pictures(mFuture.ticks) - start) * 2;
-    uint32_t direct[2][3];
-    for (int i = 0; i < 3; ++i) {
-        const int32_t shift = vop.topFieldFirst ? 1 - i : i - 1;
-        const int32_t p = fieldPast + shift, w = std::max(fieldWhole + shift, 1);
-        direct[0][i] = fraction(p, w, false);
-        direct[1][i] = p > w ? fraction(p - w, w, false) : fraction(w - p, w, true);
-    }
-    for (int k = 0; k < 2; ++k)
-        for (int i = 0; i < 3; ++i)
-            mRegs.write((k ? SINT_DIRECT1 : SINT_DIRECT0) + 4 + i * 4, direct[k][i]);
 }
 
 void Mpeg4Decoder::fillState(const Vop &vop, size_t size, uint8_t *st) const
@@ -331,7 +329,7 @@ void Mpeg4Decoder::fillState(const Vop &vop, size_t size, uint8_t *st) const
     st[ST_TIME_BITS] = mVol.timeBits;
     put16(ST_WIDTH, mVol.width);
     put16(ST_HEIGHT, mVol.height);
-    st[ST_INTERLACED] = mVol.interlaced;
+    st[ST_INTERLACED] = mVol.interlaced && !mVol.dataPartitioned;
     st[ST_OBMC_DISABLE] = mVol.obmcDisable;
     st[ST_SPRITE_ENABLE] = mVol.spriteEnable;
     st[ST_WARPING_POINTS] = mVol.warpingPoints;
@@ -341,8 +339,6 @@ void Mpeg4Decoder::fillState(const Vop &vop, size_t size, uint8_t *st) const
     st[ST_QUARTER_PEL] = mVol.quarterPel;
     st[ST_COMPLEXITY_DISABLE] = 1;
     st[ST_RESYNC_DISABLE] = mVol.resyncDisable;
-    st[ST_PARTITIONED] = mVol.dataPartitioned;
-    st[ST_REVERSIBLE] = mVol.reversible;
     memcpy(st + ST_INTRA_MATRIX, mVol.intraMatrix, 64);
     memcpy(st + ST_INTER_MATRIX, mVol.interMatrix, 64);
     put16(ST_MB_WIDTH, mMbWidth);
@@ -371,7 +367,6 @@ bool Mpeg4Decoder::decode(const Vop &vop, int64_t ticks, const uint8_t *data, si
                           const HwPicture &cur)
 {
     const bool b = vop.type == VOP_B;
-    const Program &program = kPrograms[mVol.dataPartitioned && !b];
 
     if (mJob == sizeof(mJobs) / sizeof(mJobs[0])) {
         /* whoever comes round again waits for the jobs before */
@@ -430,26 +425,24 @@ bool Mpeg4Decoder::decode(const Vop &vop, int64_t ticks, const uint8_t *data, si
     mRegs.write(SINT_REF_MAP, 0);
     if (b) {
         mRegs.write(SINT_REF_MAP + 4, 1);
-        setTimes(vop, ticks);
+        setTimes(ticks);
     } else if (vop.type == VOP_S) {
         mRegs.write(SINT_WARP, (uint16_t)(vop.warp[0] << mVol.quarterPel) |
                                (uint32_t)(vop.warp[1] << mVol.quarterPel) << 16);
     }
 
-    uint8_t *base = job->program->virt + program.place;
-    memcpy(base, (const uint8_t *)&mFirmware[0] + program.offset, program.dataSize);
-    fillState(vop, size, base + program.state);
+    memcpy(job->program->virt, &mFirmware[0], VCE_DATA_SIZE);
+    fillState(vop, size, job->program->virt + VCE_STATE);
 
     VceLaunch launch = {};
-    launch.dataSize = program.dataSize;
-    launch.data = job->program->phys + program.place;
-    launch.codeSize = program.codeSize;
-    launch.code = launch.data + program.dataSize;
-    launch.start = program.start;
-    launch.endCode = kEnd;
-    launch.dataOut = job->program->phys + 0xa000;
-    if (!mRegs.submit(mVce, &launch,
-                      &mFirmware[(program.offset + program.dataSize) / 4]))
+    launch.dataSize = VCE_DATA_SIZE;
+    launch.data = job->program->phys;
+    launch.codeSize = VCE_CODE_SIZE;
+    launch.code = job->program->phys + VCE_DATA_SIZE;
+    launch.start = VCE_START;
+    launch.endCode = VCE_END;
+    launch.dataOut = job->program->phys + 0x5000;
+    if (!mRegs.submit(mVce, &launch, &mFirmware[VCE_DATA_SIZE / 4]))
         return false;
     vceEndPicture(mVce);
     return true;
@@ -504,6 +497,7 @@ void Mpeg4Decoder::flush()
     wait();
     mTimeBase = mLastTimeBase = 0;
     mFieldDistance = 0;
+    mFieldMotion = false;
     mPast = mFuture = Reference();
     mReorder = !mVol.lowDelay;
     mWaiting = false;
