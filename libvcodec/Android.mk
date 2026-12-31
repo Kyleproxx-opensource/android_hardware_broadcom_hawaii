@@ -13,7 +13,7 @@ LOCAL_MODULE_TAGS := optional
 include $(BUILD_STATIC_LIBRARY)
 
 include $(CLEAR_VARS)
-LOCAL_SRC_FILES := H264Encoder.cpp
+LOCAL_SRC_FILES := H264Encoder.cpp RateControl.cpp
 LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
 LOCAL_CLANG := true
 LOCAL_MODULE := libhawaii_h264enc

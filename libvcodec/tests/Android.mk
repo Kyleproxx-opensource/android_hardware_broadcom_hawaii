@@ -45,7 +45,18 @@ include $(BUILD_EXECUTABLE)
 include $(CLEAR_VARS)
 LOCAL_SRC_FILES := codectest.cpp
 LOCAL_C_INCLUDES := frameworks/native/include/media/openmax
-LOCAL_SHARED_LIBRARIES := libbinder libgui libmedia libstagefright libstagefright_foundation libutils
+LOCAL_SHARED_LIBRARIES := libbinder libgui libmedia libstagefright libstagefright_foundation \
+        libutils
 LOCAL_MODULE := codectest
+LOCAL_MODULE_TAGS := tests
+include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_SRC_FILES := mcenc.cpp
+LOCAL_C_INCLUDES := frameworks/av/media/libstagefright frameworks/native/include/media/openmax
+LOCAL_SHARED_LIBRARIES := libstagefright libstagefright_foundation libmedia libbinder libgui \
+        libutils libcutils liblog
+LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter
+LOCAL_MODULE := mcenc
 LOCAL_MODULE_TAGS := tests
 include $(BUILD_EXECUTABLE)

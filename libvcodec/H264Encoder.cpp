@@ -194,10 +194,11 @@ static bool reserve(ion_buffer **buf, uint32_t size, uint32_t flags = 0)
 /* ---- set up ---- */
 
 H264Encoder::H264Encoder() :
-    mIsp(getISPComposer()), mCodec(NULL), mProgram(NULL), mVectors(NULL), mStream(NULL),
-    mSource(NULL), mSmall(), mCoded(), mWidth(0), mHeight(0), mMbWidth(0), mMbHeight(0),
-    mStripe(0), mLuma(0), mSmallStripe(0), mSmallLuma(0), mVectorStride(0), mCur(0),
-    mHaveRef(false), mFrameNum(0), mIdrId(0), mFailed(0), mBitsWritten(0)
+    mIsp(getISPComposer()), mMotion(NULL), mCodec(NULL), mProgram(NULL), mStream(NULL),
+    mSource(), mVectors(), mSmall(), mCoded(), mWidth(0), mHeight(0), mMbWidth(0), mMbHeight(0),
+    mStripe(0), mLuma(0), mSmallStripe(0), mSmallLuma(0), mVectorStride(0),
+    mPrepared(0), mDone(0), mHaveRef(false), mCodedOk(false), mCodedKey(false),
+    mFrameNum(0), mIdrId(0), mFailed(0), mBitsWritten(0)
 {
 }
 
@@ -205,16 +206,20 @@ H264Encoder::~H264Encoder()
 {
     if (mIsp)
         mIsp->barrier();
+    if (mMotion)
+        mm_close(mMotion);
     if (mCodec)
         mm_close(mCodec);
     drop(&mProgram);
-    drop(&mVectors);
     drop(&mStream);
-    drop(&mSource);
-    for (int i = 0; i < 2; ++i) {
-        drop(&mSmall[i]);
-        drop(&mCoded[i]);
-    }
+    for (ion_buffer *&b : mSource)
+        drop(&b);
+    for (ion_buffer *&b : mVectors)
+        drop(&b);
+    for (ion_buffer *&b : mSmall)
+        drop(&b);
+    for (ion_buffer *&b : mCoded)
+        drop(&b);
 }
 
 /* the kernel gives the status in place of the type, and the job back with its results */
@@ -244,8 +249,9 @@ bool H264Encoder::init(const char *path)
         ALOGE("%s has the wrong size", path);
         return false;
     }
+    mMotion = mm_open(MM_H264, jobDone, this);
     mCodec = mm_open(MM_H264, jobDone, this);
-    if (!mCodec || !mIsp) {
+    if (!mMotion || !mCodec || !mIsp) {
         ALOGE("the video hardware is not there");
         return false;
     }
@@ -258,8 +264,11 @@ bool H264Encoder::init(const char *path)
 
 bool H264Encoder::configure(unsigned width, unsigned height)
 {
-    if (width < 64 || height < 64 || width > 1920 || height > 1088 || width & 1 || height & 1)
+    if (width < 64 || height < 64 || width > 1920 || height > 1920 ||
+            width * height > 1920 * 1088 || width & 1 || height & 1)
         return false;
+    mIsp->barrier();
+    mm_sync(mMotion);
     mm_sync(mCodec);
     mWidth = width;
     mHeight = height;
@@ -270,22 +279,28 @@ bool H264Encoder::configure(unsigned width, unsigned height)
     mSmallLuma = stripeLuma(32, mMbHeight * 8);
     mSmallStripe = stripeSize(32, mMbHeight * 8);
     mVectorStride = (mMbWidth + 1) * 4;
-    mCur = 0;
+    mPrepared = mDone = 0;
     mHaveRef = false;
 
     const unsigned size = (mMbWidth + 7) / 8 * mStripe;
     const unsigned small = (mMbWidth + 3) / 4 * mSmallStripe;
-    /* the arguments of the program come behind the vectors */
-    if (!reserve(&mVectors, mVectorStride * mMbHeight + 64) || !reserve(&mSource, size) ||
-            !reserve(&mStream, std::max(mMbWidth * mMbHeight * 384, 0x40000u) + STREAM_RESERVE))
+    if (!reserve(&mStream, std::max(mMbWidth * mMbHeight * 384, 0x40000u) + STREAM_RESERVE))
         return false;
-    for (int i = 0; i < 2; ++i)
-        /* the cache of the chip sees one window of 256 MB */
-        if (!reserve(&mSmall[i], small) || !reserve(&mCoded[i], size, ION_FLAG_256M))
+    for (int i = 0; i < kPrepared; ++i) {
+        /* the arguments of the program come behind the vectors */
+        if (!reserve(&mSource[i], size) || !reserve(&mVectors[i], mVectorStride * mMbHeight + 64))
             return false;
-    uint32_t *args = (uint32_t *)(mVectors->virt + mVectorStride * mMbHeight);
-    args[0] = 3;
-    args[1] = 0;
+        uint32_t *args = (uint32_t *)(mVectors[i]->virt + mVectorStride * mMbHeight);
+        args[0] = 3;
+        args[1] = 0;
+    }
+    for (ion_buffer *&b : mSmall)
+        if (!reserve(&b, small))
+            return false;
+    for (ion_buffer *&b : mCoded)
+        /* the cache of the chip sees one window of 256 MB */
+        if (!reserve(&b, size, ION_FLAG_256M))
+            return false;
     return true;
 }
 
@@ -404,32 +419,46 @@ HwImgBuf *H264Encoder::describe(ion_buffer *mem, unsigned scale) const
     return img;
 }
 
-bool H264Encoder::convert(HwImgBuf *src, unsigned cur)
+bool H264Encoder::convert(HwImgBuf *src, ion_buffer *mem, unsigned scale)
 {
-    bool ok = true;
-    for (unsigned scale = 1; scale <= 2; ++scale) {
-        HwImgBuf *dst = describe(scale == 1 ? mSource : mSmall[cur], scale);
-        HwImgOp *op = HwImgOp::create();
-        op->setRect(0, 0, mWidth / scale & ~1, mHeight / scale & ~1);
+    HwImgBuf *dst = describe(mem, scale);
+    HwImgOp *op = HwImgOp::create();
+    op->setRect(0, 0, mWidth / scale & ~1, mHeight / scale & ~1);
+    bool ok = !mIsp->imgProcess(src, dst, op, 0);
+
+    /* the macroblocks at the edges need all of their pixels: repeat the last ones */
+    uint32_t left, top, right, bottom;
+    src->getCropRect(&left, &top, &right, &bottom);
+    const uint32_t padX = mMbWidth * 16 - mWidth, padY = mMbHeight * 16 - mHeight;
+    if (padY && scale == 1) {
+        src->setCropRect(left, bottom - padY, right, bottom);
+        op->setRect(0, mHeight, mWidth, mHeight + padY);
         ok &= !mIsp->imgProcess(src, dst, op, 0);
-        delete op;
-        delete dst;
     }
-    mm_write(mCodec, mIsp->getInterlock(), NULL, 0, 0, 0, NULL);
+    if (padX && scale == 1) {
+        src->setCropRect(right - padX, top, right, bottom);
+        op->setRect(mWidth, 0, mWidth + padX, mHeight);
+        ok &= !mIsp->imgProcess(src, dst, op, 0);
+    }
+    src->setCropRect(left, top, right, bottom);
+    delete op;
+    delete dst;
     return ok;
 }
 
-bool H264Encoder::searchMotion(unsigned cur, unsigned ref)
+bool H264Encoder::searchMotion(unsigned number)
 {
+    const ion_buffer *cur = mSmall[number % (kPrepared + 1)];
+    const ion_buffer *ref = mSmall[(number + kPrepared) % (kPrepared + 1)];
     MotionJob j;
     memset(&j, 0, sizeof(j));
-    j.curY = mSmall[cur]->phys;
+    j.curY = cur->phys;
     j.curC = j.curY + mSmallLuma;
-    j.refY = mSmall[ref]->phys;
+    j.refY = ref->phys;
     j.refC = j.refY + mSmallLuma;
     j.pitch = mSmallStripe;
     j.bias = 0x200a;
-    j.vectors = mVectors->phys;
+    j.vectors = mVectors[number % kPrepared]->phys;
     j.vectorRowBytes = mVectorStride;
     j.vectorBytes = 4;
     j.height = mMbHeight;
@@ -438,11 +467,14 @@ bool H264Encoder::searchMotion(unsigned cur, unsigned ref)
     j.radiusX = mMbWidth > 40 ? 5 : 4;
     j.limit = mMbHeight;
     j.ignoreChroma = 1;
-    return mm_write(mCodec, NULL, NULL, H264_CME_JOB, H264_CME_JOB, sizeof(j), &j) >= 0;
+    return mm_write(mMotion, NULL, NULL, H264_CME_JOB, H264_CME_JOB, sizeof(j), &j) >= 0;
 }
 
-bool H264Encoder::codePicture(unsigned cur, unsigned ref, bool key, unsigned qp)
+bool H264Encoder::codePicture(bool key, unsigned qp)
 {
+    const uint32_t source = mSource[mDone % kPrepared]->phys;
+    const uint32_t vectors = mVectors[mDone % kPrepared]->phys;
+    const uint32_t cur = mCoded[mDone % 2]->phys, ref = mCoded[(mDone + 1) % 2]->phys;
     static const uint8_t kLambda[6] = { 80, 90, 101, 113, 127, 143 };
     const uint32_t lambda = kLambda[qp % 6] << qp / 6;
     const uint32_t blocks = mMbWidth * mMbHeight;
@@ -467,7 +499,7 @@ bool H264Encoder::codePicture(unsigned cur, unsigned ref, bool key, unsigned qp)
     j.regs[7] = 0;                      /* first row */
     j.regs[8] = STREAM_RESERVE;
     j.regs[9] = mStream->size;
-    j.regs[10] = mVectors->phys + mVectorStride * mMbHeight;
+    j.regs[10] = vectors + mVectorStride * mMbHeight;
     j.regMask[0] = 0xfffe;              /* 11 to 15: a QP for each macroblock, statistics */
 
     j.flags = j.regs[1] | 0x14;
@@ -496,13 +528,13 @@ bool H264Encoder::codePicture(unsigned cur, unsigned ref, bool key, unsigned qp)
     j.write(FME_AUTOADDR, 0);
     j.write(SP_AUX, 0xe88);
     j.write(SDSTRIPE, stripe);
-    j.write(SDPICTBASE, mSource->phys);
-    j.write(SDPICTBASE + 4, mSource->phys + mLuma);
-    j.write(FME_CURBASE, mSource->phys);
-    j.write(FME_CURBASE_UV, mSource->phys + mLuma);
+    j.write(SDPICTBASE, source);
+    j.write(SDPICTBASE + 4, source + mLuma);
+    j.write(FME_CURBASE, source);
+    j.write(FME_CURBASE_UV, source + mLuma);
     j.write(FME_STRIPE, stripe);
     for (int i = key ? 1 : 0; i < 2; ++i) {
-        const uint32_t pic = mCoded[i ? cur : ref]->phys;
+        const uint32_t pic = i ? cur : ref;
         j.write(SDSTRIPE, stripe);
         j.write(SDPICTBASE + 8 * (i + 1), pic);
         j.write(SDPICTBASE + 8 * (i + 1) + 4, pic + mLuma);
@@ -536,13 +568,13 @@ bool H264Encoder::codePicture(unsigned cur, unsigned ref, bool key, unsigned qp)
         j.write(WPRD_CTL, 1);
         j.write(MINI_SETTINGS, 3);
         j.write(FME_SEARCHSIZE, 0xffff);
-        j.write(FME_REFBASE0, mCoded[ref]->phys);
+        j.write(FME_REFBASE0, ref);
         j.write(FME_LAMBDA, lambda);
         j.write(FME_AUTOFMT, mVectorStride << 16 | (blocks > 3600 ? 4 : 5));
-        j.write(FME_AUTOADDR, mVectors->phys);
+        j.write(FME_AUTOADDR, vectors);
         j.write(FME_CTL, 0x600);
         j.write(FME_CUR, 0);
-        j.write(FME_AUTOROW, mVectors->phys);
+        j.write(FME_AUTOROW, vectors);
         j.write(FME_AUTOAUX, 0x80);
         j.write(FME_AUTOCTRL, 0x80000000 | (blocks - 1));
     }
@@ -551,17 +583,35 @@ bool H264Encoder::codePicture(unsigned cur, unsigned ref, bool key, unsigned qp)
                     &j) >= 0;
 }
 
-bool H264Encoder::encode(HwImgBuf *src, bool key, unsigned qp, std::vector<uint8_t> *out)
+bool H264Encoder::prepare(HwImgBuf *src)
 {
-    const unsigned cur = mCur, ref = !cur, failed = mFailed;
-    key |= !mHaveRef;
+    if (mPrepared - mDone >= kPrepared)
+        return false;
+    const unsigned failed = mFailed;
+    bool ok = convert(src, mSource[mPrepared % kPrepared], 1);
+    ok &= convert(src, mSmall[mPrepared % (kPrepared + 1)], 2);
+    ok &= mm_write(mMotion, mIsp->getInterlock(), NULL, 0, 0, 0, NULL) >= 0;
+    ok &= !mPrepared || searchMotion(mPrepared);
+    mIsp->barrier();
+    if (!ok || mFailed != failed)
+        return false;
+    ++mPrepared;
+    return true;
+}
+
+bool H264Encoder::code(bool key, unsigned qp, std::vector<uint8_t> *out)
+{
+    const unsigned failed = mFailed;
+    mCodedOk = false;
+    if (mPrepared == mDone)
+        return false;
+    mCodedKey = key |= !mHaveRef;
     qp = std::max(4u, std::min(qp, 51u));
     if (key)
         mFrameNum = 0;
     mBitsWritten = 0;
-    mHaveRef = false;
-    if (!convert(src, cur) || (!key && !searchMotion(cur, ref)) ||
-            !codePicture(cur, ref, key, qp))
+    /* the vectors come from another queue */
+    if (mm_write(mCodec, mMotion, NULL, 0, 0, 0, NULL) < 0 || !codePicture(key, qp))
         return false;
     mm_sync(mCodec);
     if (mFailed != failed)
@@ -574,14 +624,21 @@ bool H264Encoder::encode(HwImgBuf *src, bool key, unsigned qp, std::vector<uint8
     }
 
     static const uint8_t kStart[] = { 0, 0, 0, 1 };
-    std::vector<uint8_t> raw(mStream->virt, mStream->virt + size);
+    mRaw.assign(mStream->virt, mStream->virt + size);
     out->assign(kStart, kStart + 4);
-    appendEscaped(out, &raw[4], size - 4);
-
-    mHaveRef = true;
-    mCur = ref;
-    mFrameNum = (mFrameNum + 1) & ((1 << LOG2_MAX_FRAME_NUM) - 1);
-    if (key)
-        mIdrId ^= 1;
+    appendEscaped(out, &mRaw[4], size - 4);
+    mCodedOk = true;
     return true;
+}
+
+void H264Encoder::finish()
+{
+    mHaveRef = mCodedOk;
+    if (mCodedOk) {
+        mFrameNum = (mFrameNum + 1) & ((1 << LOG2_MAX_FRAME_NUM) - 1);
+        if (mCodedKey)
+            mIdrId ^= 1;
+    }
+    mCodedOk = false;
+    ++mDone;
 }

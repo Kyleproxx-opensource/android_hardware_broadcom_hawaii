@@ -23,39 +23,53 @@ public:
     ~H264Encoder();
 
     bool init(const char *firmware);
+    /* frees what was prepared; the next picture is an I picture */
     bool configure(unsigned width, unsigned height);
 
     /* sequence and picture parameter set, with start codes */
     std::vector<uint8_t> headers() const;
 
     /*
-     * Codes one picture. The work that src waits for must be queued before the ISP's interlock.
+     * Converts a picture and looks for motion in it. The work that src waits for must be queued
+     * before the ISP's interlock. Afterwards src is no longer in use. While this goes on, another
+     * thread may code the picture before.
+     */
+    enum { kPrepared = 2 };     /* so many may wait to be coded */
+    bool prepare(HwImgBuf *src);
+
+    /*
+     * Codes the oldest prepared picture, which may be repeated with another QP until finish().
      * qp is 4 to 51. The result has a start code.
      */
-    bool encode(HwImgBuf *src, bool key, unsigned qp, std::vector<uint8_t> *out);
+    bool code(bool key, unsigned qp, std::vector<uint8_t> *out);
+    void finish();
+    /* it has to be an I picture */
+    bool needsKey() const { return !mHaveRef; }
 
 private:
     class Bits;
 
     static void jobDone(void *cookie, uint32_t type, uint32_t id, void *data);
     HwImgBuf *describe(ion_buffer *mem, unsigned scale) const;
-    bool convert(HwImgBuf *src, unsigned cur);
-    bool searchMotion(unsigned cur, unsigned ref);
-    bool codePicture(unsigned cur, unsigned ref, bool key, unsigned qp);
+    bool convert(HwImgBuf *src, ion_buffer *mem, unsigned scale);
+    bool searchMotion(unsigned number);
+    bool codePicture(bool key, unsigned qp);
     void sliceHeader(Bits *bits, bool key, unsigned qp) const;
 
     HwComposer *mIsp;
-    mm_context *mCodec;
+    mm_context *mMotion, *mCodec;
     std::vector<uint32_t> mFirmware;
-    ion_buffer *mProgram, *mVectors, *mStream;
-    ion_buffer *mSource;
-    ion_buffer *mSmall[2], *mCoded[2];
+    std::vector<uint8_t> mRaw;
+    ion_buffer *mProgram, *mStream;
+    ion_buffer *mSource[kPrepared], *mVectors[kPrepared];
+    ion_buffer *mSmall[kPrepared + 1], *mCoded[2];
 
     unsigned mWidth, mHeight, mMbWidth, mMbHeight;
     unsigned mStripe, mLuma, mSmallStripe, mSmallLuma, mVectorStride;
 
-    unsigned mCur;                  /* which one of the two pictures is next */
-    bool mHaveRef;
+    /* numbers of the pictures, which also choose their memory */
+    std::atomic<unsigned> mPrepared, mDone;
+    bool mHaveRef, mCodedOk, mCodedKey;
     unsigned mFrameNum, mIdrId;
 
     std::atomic<unsigned> mFailed;

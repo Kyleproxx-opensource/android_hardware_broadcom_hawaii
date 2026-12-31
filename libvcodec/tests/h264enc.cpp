@@ -2,7 +2,8 @@
  * Copyright (C) 2026 The LineageOS Project
  * SPDX-License-Identifier: Apache-2.0
  *
- * h264enc <firmware> <width> <height> <frames.yuv> <file.264> [QP] [I picture interval]
+ * h264enc <firmware> <width> <height> <frames.yuv> <file.264> [QP|bits/s]
+ *         [I picture interval] [fps]
  *
  * Encodes planar YUV 4:2:0 frames with the H.264 encoder of this directory.
  */
@@ -13,6 +14,7 @@
 #include "../../gralloc/WrapMemHandle.h"
 #include "../../libuip/formats.h"
 #include "../H264Encoder.h"
+#include "../RateControl.h"
 
 static bool readFrame(FILE *in, uint8_t *p, unsigned width, unsigned height, unsigned stride,
                       unsigned rows)
@@ -27,14 +29,23 @@ static bool readFrame(FILE *in, uint8_t *p, unsigned width, unsigned height, uns
     return true;
 }
 
+static double now()
+{
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 6) {
-        fprintf(stderr, "h264enc <firmware> <width> <height> <frames.yuv> <file.264> [QP] [GOP]\n");
+        fprintf(stderr, "h264enc <firmware> <width> <height> <frames.yuv> <file.264> "
+                "[QP|bits/s] [GOP] [fps]\n");
         return 2;
     }
     const unsigned width = atoi(argv[2]), height = atoi(argv[3]);
     const unsigned qp = argc > 6 ? atoi(argv[6]) : 26, interval = argc > 7 ? atoi(argv[7]) : 30;
+    const double rate = argc > 8 ? atof(argv[8]) : 30;
     FILE *in = fopen(argv[4], "rb"), *out = fopen(argv[5], "wb");
     H264Encoder encoder;
     if (!in || !out || !encoder.init(argv[1]) || !encoder.configure(width, height)) {
@@ -58,25 +69,51 @@ int main(int argc, char **argv)
 
     std::vector<uint8_t> data = encoder.headers();
     fwrite(&data[0], 1, data.size(), out);
-    unsigned frames = 0, failed = 0;
+    RateControl control;
+    control.start(qp, rate, (width + 15) / 16 * ((height + 15) / 16));
+    unsigned frames = 0, failed = 0, coded = 0, tries = 0;
     size_t bytes = 0;
-    double seconds = 0;
-    while (readFrame(in, mem->virt, width, height, stride, rows)) {
-        timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
-        bool ok = encoder.encode(src, frames % interval == 0, qp, &data);
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        seconds += t1.tv_sec - t0.tv_sec + (t1.tv_nsec - t0.tv_nsec) / 1e9;
-        ++frames;
+    double preparing = 0, coding = 0;
+    for (bool more = true; more || coded + failed < frames; ) {
+        /* one ahead */
+        while (more && frames - coded - failed < H264Encoder::kPrepared) {
+            more = readFrame(in, mem->virt, width, height, stride, rows);
+            const double start = now();
+            const bool ok = !more || encoder.prepare(src);
+            preparing += now() - start;
+            if (!ok) {
+                fprintf(stderr, "cannot prepare picture %u\n", frames);
+                return 1;
+            }
+            frames += more;
+        }
+        if (coded + failed == frames)
+            break;
+        const unsigned number = coded + failed;
+        const bool key = number % interval == 0 || encoder.needsKey();
+        unsigned q = qp <= 51 ? qp : control.pick(key, number * 1000000LL / rate);
+        const double start = now();
+        bool ok = encoder.code(key, q, &data);
+        while (ok && qp > 51 && control.again(key, data.size() * 8, &q)) {
+            ok = encoder.code(key, q, &data);
+            ++tries;
+        }
+        coding += now() - start;
+        encoder.finish();
         if (!ok) {
             ++failed;
             continue;
         }
+        ++coded;
+        control.done(key, data.size() * 8, q);
+        if (qp > 51 && getenv("VERBOSE"))
+            printf("%u %c qp %u %zu bits\n", number, key ? 'I' : 'P', q, data.size() * 8);
         bytes += data.size();
         fwrite(&data[0], 1, data.size(), out);
     }
-    fprintf(stderr, "%u frames, %u failed, %zu bytes, %.1f frames/s\n", frames, failed, bytes,
-            frames / seconds);
+    fprintf(stderr, "%u frames, %u failed, %u repeated, %zu bytes, %.0f bits/s, "
+            "%.1f ms to prepare, %.1f to code\n", frames, failed, tries, bytes,
+            bytes * 8 * rate / frames, preparing * 1000 / frames, coding * 1000 / frames);
     fclose(out);
     delete src;
     ion_free_buffer(mem);
