@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 
 #include <cutils/log.h>
+#include <cutils/native_handle.h>
 #include <media/hardware/MetadataBufferType.h>
 
 #include "Camera.h"
@@ -31,6 +33,13 @@ struct VideoMetadata {
     uint32_t type;
     buffer_handle_t handle;
 };
+
+static bool sameBuffer(buffer_handle_t a, buffer_handle_t b) {
+    if (!a || !b || a->numInts != private_handle_t::kNumInts || b->numInts != a->numInts)
+        return false;
+    return static_cast<const private_handle_t *>(a)->img_phys
+            == static_cast<const private_handle_t *>(b)->img_phys;
+}
 
 Camera::Camera()
     : mSettings(mSensor), mPreviewing(false), mRecording(false), mMessages(0), mNotifyCb(NULL),
@@ -452,12 +461,16 @@ void Camera::record(const FramePtr &frame) {
             return;
         mRecordSlots[slot] = frame;
         VideoMetadata *m = static_cast<VideoMetadata *>(mRecordHeap->data) + slot;
-        m->type = android::kMetadataBufferTypeGrallocSource;
+        m->type = android::kMetadataBufferTypeNativeHandleSource;
         m->handle = frame->handle;
     }
     mTimestampCb(frame->time, CAMERA_MSG_VIDEO_FRAME, mRecordHeap, slot, mUser);
 }
 
+/*
+ * The frame comes back as a copy of its handle, which is ours to close. It may be in the slot of
+ * another frame that the recorder still has: that one moves to the slot this frame had.
+ */
 void Camera::releaseRecordingFrame(const void *opaque) {
     std::lock_guard<std::mutex> l(mRecordLock);
     if (!mRecordHeap)
@@ -465,10 +478,24 @@ void Camera::releaseRecordingFrame(const void *opaque) {
     const size_t offset = static_cast<const uint8_t *>(opaque)
             - static_cast<const uint8_t *>(mRecordHeap->data);
     const size_t slot = offset / sizeof(VideoMetadata);
-    if (slot < mRecordSlots.size())
-        mRecordSlots[slot] = NULL;
-    else
+    if (slot >= mRecordSlots.size()) {
         ALOGE("unknown recording frame %p", opaque);
+        return;
+    }
+    VideoMetadata *m = static_cast<VideoMetadata *>(mRecordHeap->data) + slot;
+    if (m->type == android::kMetadataBufferTypeNativeHandleSource && m->handle) {
+        native_handle_t *copy = const_cast<native_handle_t *>(m->handle);
+        m->handle = NULL;
+        for (FramePtr &f : mRecordSlots) {
+            if (f && sameBuffer(f->handle, copy)) {
+                std::swap(f, mRecordSlots[slot]);
+                break;
+            }
+        }
+        native_handle_close(copy);
+        native_handle_delete(copy);
+    }
+    mRecordSlots[slot] = NULL;
 }
 
 /* ---- pictures and preview images for the application ---- */
