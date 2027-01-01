@@ -126,7 +126,7 @@ static uint32_t imageSize(uint32_t w, uint32_t h, uint32_t format, uint32_t layo
             uint32_t column = 32u << (layout - LAYOUT_STRIPE32);
             return (w + column - 1) / column * stripeSize(column, h);
         }
-        /* fall through */
+        [[fallthrough]];
     case FMT_YUV420P: case FMT_YUV420P + 1:
         return linear ? w * h * 12 / 8 : 0;
     case FMT_YUV422: case 0x19: case 0x1a: case 0x1b:

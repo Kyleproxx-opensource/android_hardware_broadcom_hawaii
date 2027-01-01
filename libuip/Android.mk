@@ -11,6 +11,7 @@ include $(BUILD_SHARED_LIBRARY)
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := libuip_open
+LOCAL_C_INCLUDES := system/memory/libion/kernel-headers
 LOCAL_MODULE_TAGS := optional
 LOCAL_SRC_FILES := ion.cpp pool.cpp mem.cpp mm.cpp image.cpp arm.cpp isp.cpp qpu.cpp v3d.cpp generic.cpp
 LOCAL_CFLAGS := -Wall -Werror -Wno-unused-parameter -Wno-unused-private-field
