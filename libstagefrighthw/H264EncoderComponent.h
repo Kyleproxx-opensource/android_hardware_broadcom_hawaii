@@ -42,7 +42,8 @@ protected:
 
     virtual OMX_ERRORTYPE internalGetParameter(OMX_INDEXTYPE index, OMX_PTR params) override;
     virtual OMX_ERRORTYPE internalSetParameter(OMX_INDEXTYPE index, const OMX_PTR params) override;
-    virtual OMX_ERRORTYPE setConfig(OMX_INDEXTYPE index, const OMX_PTR params) override;
+    virtual OMX_ERRORTYPE internalSetConfig(OMX_INDEXTYPE index, const OMX_PTR params,
+            bool *frameConfig) override;
     virtual OMX_ERRORTYPE getExtensionIndex(const char *name, OMX_INDEXTYPE *index) override;
 
 private:

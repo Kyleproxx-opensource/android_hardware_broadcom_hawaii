@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include <cutils/log.h>
-#include <media/IOMX.h>
 #include <media/hardware/HardwareAPI.h>
 #include <media/openmax/OMX_IndexExt.h>
 #include <nativebase/nativebase.h>
@@ -30,6 +29,7 @@ enum {
     kPictureCoded,
 };
 
+enum { kFenceTimeoutMs = 1000 };
 enum { kInputBuffers = 4, kOutputBuffers = 4, kOutputSize = 256 * 1024 };
 
 /* more than the camera has */
@@ -192,7 +192,8 @@ OMX_ERRORTYPE H264EncoderComponent::internalSetParameter(OMX_INDEXTYPE index, co
     return err;
 }
 
-OMX_ERRORTYPE H264EncoderComponent::setConfig(OMX_INDEXTYPE index, const OMX_PTR params)
+OMX_ERRORTYPE H264EncoderComponent::internalSetConfig(OMX_INDEXTYPE index, const OMX_PTR params,
+        bool *frameConfig)
 {
     switch ((int32_t)index) {
     case OMX_IndexConfigVideoIntraVOPRefresh: {
@@ -214,7 +215,7 @@ OMX_ERRORTYPE H264EncoderComponent::setConfig(OMX_INDEXTYPE index, const OMX_PTR
     case OMX_IndexConfigOperatingRate:
         return OMX_ErrorNone;       /* only hints */
     }
-    return SoftVideoEncoderOMXComponent::setConfig(index, params);
+    return SoftVideoEncoderOMXComponent::internalSetConfig(index, params, frameConfig);
 }
 
 /* ---- the thread that codes ---- */
@@ -419,7 +420,7 @@ bool H264EncoderComponent::prepareFromBuffer(const uint8_t *data, size_t size)
         if (m->nFenceFd >= 0) {
             sp<Fence> fence = new Fence(m->nFenceFd);
             m->nFenceFd = -1;
-            if (fence->wait(IOMX::kFenceTimeoutMs) != OK) {
+            if (fence->wait(kFenceTimeoutMs) != OK) {
                 ALOGE("nobody finished the picture");
                 return false;
             }

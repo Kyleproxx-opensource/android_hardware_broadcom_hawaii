@@ -303,7 +303,7 @@ bool VideoDecoderComponent::prepareOutput(const VideoFrame &f)
         mode = kCropChanged;
     }
     bool wait;
-    handlePortSettingsChange(&wait, width, height, mode);
+    handlePortSettingsChange(&wait, width, height, OMX_COLOR_FormatYUV420Planar, mode);
     return !wait;
 }
 
